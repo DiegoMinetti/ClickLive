@@ -1,8 +1,11 @@
 #!/bin/bash
 set -eu
 cd "$(dirname "$0")"
-swift build -c release
-bin=$(swift build -c release --show-bin-path)
+# Keep the distribution native to Apple Silicon even on an Intel CI host.
+arch="${CLICKLIVE_ARCH:-$(uname -m)}"
+swift build -c release --arch "$arch"
+bin=$(swift build -c release --arch "$arch" --show-bin-path)
+lipo -verify_arch "$arch" "$bin/ClickLive"
 mkdir -p ../dist
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
