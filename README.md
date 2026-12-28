@@ -103,6 +103,6 @@ if ($p.ExitCode) { throw "Fallaron las pruebas" }
 dist/windows/ClickLive.exe
 ```
 
-Las pruebas de integración usan el puerto local 18438 y ws como cliente de prueba para controlar Origin. El workflow de GitHub Actions compila la web en cada runner, ejecuta las pruebas y adjunta DMG e instalador cuando pasan. No se requiere Node ni SDK en las computadoras de los músicos.
+Las pruebas de integración usan el puerto local 18438 y ws como cliente de prueba para controlar Origin. GitHub Actions compila y prueba Windows y macOS por separado. Los cambios en web o shared activan ambas plataformas. Cada flujo admite ejecución manual y publica su propio paquete. No se requiere Node ni SDK en las computadoras de los músicos.
 
 El DMG contiene la aplicación firmada. Copiala a Aplicaciones antes de abrirla. El script evita dejar un .app suelto en el repositorio porque las carpetas sincronizadas pueden adjuntar metadatos de Finder que invalidan la verificación estricta.

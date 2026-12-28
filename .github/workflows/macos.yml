@@ -1,0 +1,32 @@
+name: ClickLive · macOS
+on:
+  push:
+    paths: &sources
+      - 'macos/**'
+      - 'shared/**'
+      - 'web/**'
+      - '.github/workflows/macos.yml'
+  pull_request:
+    paths: *sources
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - run: npm ci && npm run build
+        working-directory: web
+      - run: |
+          cd macos
+          swift test
+          ./package.sh
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ClickLive-macOS
+          if-no-files-found: error
+          path: dist/*.dmg

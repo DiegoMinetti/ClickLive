@@ -1,14 +1,19 @@
-name: ClickLive
-on: [push, pull_request, workflow_dispatch]
+name: ClickLive · Windows
+on:
+  push:
+    paths: &sources
+      - 'windows/**'
+      - 'shared/**'
+      - 'web/**'
+      - '.github/workflows/windows.yml'
+  pull_request:
+    paths: *sources
+  workflow_dispatch:
 permissions:
   contents: read
 jobs:
   build:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-26, windows-latest]
-    runs-on: ${{ matrix.os }}
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v7
@@ -16,17 +21,10 @@ jobs:
           node-version: 24
       - run: npm ci && npm run build
         working-directory: web
-      - if: runner.os == 'macOS'
-        run: |
-          cd macos
-          swift test
-          ./package.sh
-      - if: runner.os == 'Windows'
-        uses: actions/setup-dotnet@v6
+      - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 10.0.x
-      - if: runner.os == 'Windows'
-        run: |
+      - run: |
           dotnet publish windows -c Release -r win-x64 --self-contained true -o dist/windows
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $p = Start-Process dist/windows/ClickLive.exe -ArgumentList '--test' -Wait -PassThru -NoNewWindow
@@ -34,9 +32,8 @@ jobs:
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" windows/setup.iss
       - uses: actions/upload-artifact@v7
         with:
-          name: ClickLive-${{ runner.os }}
+          name: ClickLive-Windows
           if-no-files-found: error
           path: |
-            dist/*.dmg
             dist/*.exe
             dist/ClickLive-WPF.png
