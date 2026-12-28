@@ -1,8 +1,12 @@
 name: ClickLive · Windows
 on:
   workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
   push:
-    branches: ['**']
+    branches-ignore: [main]
     paths: &sources
       - 'windows/**'
       - 'shared/**'
@@ -15,6 +19,8 @@ permissions:
   contents: read
 jobs:
   build:
+    env:
+      CLICKLIVE_VERSION: ${{ inputs.version || '0.4.6' }}
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -27,11 +33,11 @@ jobs:
         with:
           dotnet-version: 10.0.x
       - run: |
-          dotnet publish windows -c Release -r win-x64 --self-contained true -o dist/windows
+          dotnet publish windows "-p:Version=$env:CLICKLIVE_VERSION" -c Release -r win-x64 --self-contained true -o dist/windows
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $p = Start-Process dist/windows/ClickLive.exe -ArgumentList '--test' -Wait -PassThru -NoNewWindow
           if ($p.ExitCode) { Get-Content checks-error.txt -ErrorAction SilentlyContinue; exit 1 }
-          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" windows/setup.iss
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" "/DClickLiveVersion=$env:CLICKLIVE_VERSION" windows/setup.iss
       - uses: actions/upload-artifact@v7
         with:
           name: ClickLive-Windows

@@ -1,16 +1,29 @@
 name: ClickLive · Publicar instaladores
 on:
   push:
-    tags: ['release-*']
+    branches: [main]
 permissions:
   contents: read
 jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      number: ${{ steps.compute.outputs.number }}
+    steps:
+      - id: compute
+        run: echo "number=0.4.$((GITHUB_RUN_NUMBER + 5))" >> "$GITHUB_OUTPUT"
   windows:
+    needs: version
+    with:
+      version: ${{ needs.version.outputs.number }}
     uses: ./.github/workflows/windows.yml
   macos:
+    needs: version
+    with:
+      version: ${{ needs.version.outputs.number }}
     uses: ./.github/workflows/macos.yml
   publish:
-    needs: [windows, macos]
+    needs: [version, windows, macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -25,10 +38,17 @@ jobs:
           path: macos
       - name: Publicar en GitHub Releases
         env:
+          VERSION: ${{ needs.version.outputs.number }}
           GH_TOKEN: ${{ github.token }}
         run: |
           mv macos/*.dmg ClickLive-macOS-arm64.dmg
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --latest \
-            --title "ClickLive · ${GITHUB_REF_NAME#release-}" \
+          # Una compilación anterior puede terminar después de una más nueva.
+          current=$(gh release list --repo "$GITHUB_REPOSITORY" --json tagName,isLatest --jq '.[] | select(.isLatest) | .tagName')
+          latest=true
+          if [[ $current == v* && $(printf '%s\n' "$current" "v$VERSION" | sort -V | tail -1) != "v$VERSION" ]]; then
+            latest=false
+          fi
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --latest="$latest" \
+            --title "ClickLive · v$VERSION" \
             --notes "Versión de prueba para Windows x64 y macOS 15 o posterior con Apple Silicon. Aplicación de Mac con firma ad hoc, sin notarización. Validación con hardware pendiente." \
             windows/ClickLive-Setup.exe ClickLive-macOS-arm64.dmg

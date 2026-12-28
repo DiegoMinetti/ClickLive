@@ -2,6 +2,7 @@
 set -eu
 cd "$(dirname "$0")"
 # Keep the distribution native to Apple Silicon even on an Intel CI host.
+version="${CLICKLIVE_VERSION:-0.4.6}"
 arch="${CLICKLIVE_ARCH:-$(uname -m)}"
 swift build -c release --arch "$arch"
 bin=$(swift build -c release --arch "$arch" --show-bin-path)
@@ -15,7 +16,7 @@ cp ../shared/brand/ClickLive.icns "$app/Contents/Resources/"
 cp ../shared/brand/logo.png "$app/Contents/Resources/"
 cp "$bin/ClickLive" "$app/Contents/MacOS/"
 cp -R ../web/dist/. "$app/Contents/Resources/web/"
-cat > "$app/Contents/Info.plist" <<'PLIST'
+cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
 <key>CFBundleName</key><string>ClickLive</string>
@@ -23,8 +24,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleIconFile</key><string>ClickLive.icns</string>
 <key>CFBundleIdentifier</key><string>app.clicklive.desktop</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.4.4</string>
-<key>CFBundleVersion</key><string>6</string>
+<key>CFBundleShortVersionString</key><string>$version</string>
+<key>CFBundleVersion</key><string>$((${GITHUB_RUN_NUMBER:-1} + 6))</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>NSLocalNetworkUsageDescription</key><string>Permitir el control del metrónomo desde la red local.</string>
 </dict></plist>
@@ -32,4 +33,4 @@ PLIST
 xattr -cr "$app"
 codesign --force --options runtime --sign "${SIGN_IDENTITY:--}" "$app"
 codesign --verify --strict "$app"
-hdiutil create -ov -volname ClickLive -srcfolder "$stage" -format UDZO ../dist/ClickLive-0.4.4.dmg
+hdiutil create -ov -volname ClickLive -srcfolder "$stage" -format UDZO ../dist/ClickLive-$version.dmg

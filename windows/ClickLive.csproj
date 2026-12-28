@@ -1,6 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
 <PropertyGroup>
-<ApplicationIcon>../shared/brand/ClickLive.ico</ApplicationIcon><Version>0.4.5</Version><OutputType>WinExe</OutputType><TargetFramework>net10.0-windows</TargetFramework>
+<ApplicationIcon>../shared/brand/ClickLive.ico</ApplicationIcon><Version>0.4.6</Version><OutputType>WinExe</OutputType><TargetFramework>net10.0-windows</TargetFramework>
 <UseWPF>true</UseWPF><EnableWindowsTargeting>true</EnableWindowsTargeting>
 <ImplicitUsings>enable</ImplicitUsings><Nullable>enable</Nullable>
 </PropertyGroup>

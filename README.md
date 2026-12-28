@@ -92,7 +92,7 @@ Swift 6 con Xcode en Apple Silicon. Vapor aporta HTTP y WebSocket y usa NIOSSL p
 ```sh
 (cd macos && swift test)
 ./macos/package.sh
-open dist/ClickLive-0.4.4.dmg
+open dist/ClickLive-0.4.6.dmg
 ```
 
 Para uso local el script firma ad hoc. Para distribución externa, usá SIGN_IDENTITY con una identidad Developer ID Application, verificá el runtime reforzado y firmá el DMG. Enviá el DMG mediante xcrun notarytool submit con un perfil de llavero configurado y --wait. Tras la aceptación ejecutá xcrun stapler staple y validate sobre el DMG. Verificá Gatekeeper en otro Mac.
@@ -111,6 +111,6 @@ dist/windows/ClickLive.exe
 
 Las pruebas de integración usan el puerto local 18438 y ws como cliente de prueba para controlar Origin. GitHub Actions compila y prueba Windows y macOS por separado. Los cambios en web o shared activan ambas plataformas. Cada flujo admite ejecución manual y publica su propio paquete. No se requiere Node ni SDK en las computadoras de los músicos.
 
-Para publicar una versión, subí una etiqueta nueva con el prefijo `release-` (por ejemplo, `git push origin HEAD:refs/tags/release-2026.12.29`). GitHub Actions compila y prueba ambas plataformas en esa revisión y publica los dos instaladores juntos en Releases si ambos flujos terminan correctamente.
+Cada push a `main` compila y prueba ambas plataformas. Si las dos pasan, GitHub Actions crea la etiqueta y publica los instaladores juntos en Releases. La versión empieza en `v0.4.6` y suma uno por ejecución del flujo de publicación. Si falla una compilación, puede quedar un salto en la numeración. Los enlaces de descarga se mantienen.
 
 El DMG contiene la aplicación firmada. Copiala a Aplicaciones antes de abrirla. El script evita dejar un .app suelto en el repositorio porque las carpetas sincronizadas pueden adjuntar metadatos de Finder que invalidan la verificación estricta.

@@ -1,6 +1,10 @@
+#ifndef ClickLiveVersion
+#define ClickLiveVersion "0.4.6"
+#endif
 [Setup]
 AppName=ClickLive
-AppVersion=0.4.5
+AppVersion={#ClickLiveVersion}
+VersionInfoVersion={#ClickLiveVersion}.0
 SetupIconFile=..\shared\brand\ClickLive.ico
 DefaultDirName={localappdata}\Programs\ClickLive
 PrivilegesRequired=lowest

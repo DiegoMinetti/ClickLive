@@ -1,8 +1,12 @@
 name: ClickLive · macOS
 on:
   workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
   push:
-    branches: ['**']
+    branches-ignore: [main]
     paths: &sources
       - 'macos/**'
       - 'shared/**'
@@ -15,6 +19,8 @@ permissions:
   contents: read
 jobs:
   build:
+    env:
+      CLICKLIVE_VERSION: ${{ inputs.version || '0.4.6' }}
     runs-on: macos-26-intel
     steps:
       - uses: actions/checkout@v7
