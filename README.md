@@ -2,6 +2,12 @@
 
 Metrónomo nativo con control compartido desde el navegador. Versión de prueba. Antes de usar en eventos, completar la [validación de hardware y duración](docs/validacion.md).
 
+## Descargas
+
+[Windows x64 (.exe)](https://github.com/DiegoMinetti/ClickLive/releases/latest/download/ClickLive-Setup.exe) · [macOS 15 o posterior con Apple Silicon (.dmg)](https://github.com/DiegoMinetti/ClickLive/releases/latest/download/ClickLive-macOS-arm64.dmg) · [Todas las versiones](https://github.com/DiegoMinetti/ClickLive/releases)
+
+Los instaladores de prueba pueden generar advertencias de seguridad. La aplicación para Mac tiene firma ad hoc y carece de notarización.
+
 ## Uso
 
 1. Abrí ClickLive y elegí una salida y un canal. Bajá el volumen y usá **Probar** para verificar el destino.
@@ -104,5 +110,7 @@ dist/windows/ClickLive.exe
 ```
 
 Las pruebas de integración usan el puerto local 18438 y ws como cliente de prueba para controlar Origin. GitHub Actions compila y prueba Windows y macOS por separado. Los cambios en web o shared activan ambas plataformas. Cada flujo admite ejecución manual y publica su propio paquete. No se requiere Node ni SDK en las computadoras de los músicos.
+
+Para publicar una versión, subí una etiqueta nueva con el prefijo `release-` (por ejemplo, `git push origin HEAD:refs/tags/release-2026.12.29`). GitHub Actions compila y prueba ambas plataformas en esa revisión y publica los dos instaladores juntos en Releases si ambos flujos terminan correctamente.
 
 El DMG contiene la aplicación firmada. Copiala a Aplicaciones antes de abrirla. El script evita dejar un .app suelto en el repositorio porque las carpetas sincronizadas pueden adjuntar metadatos de Finder que invalidan la verificación estricta.

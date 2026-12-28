@@ -1,6 +1,8 @@
 name: ClickLive · macOS
 on:
+  workflow_call:
   push:
+    branches: ['**']
     paths: &sources
       - 'macos/**'
       - 'shared/**'
