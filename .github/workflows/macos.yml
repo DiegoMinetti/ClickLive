@@ -21,10 +21,13 @@ jobs:
           node-version: 24
       - run: npm ci && npm run build
         working-directory: web
-      - run: |
-          cd macos
-          swift test
-          CLICKLIVE_ARCH=arm64 ./package.sh
+      - name: Pruebas de Swift en Intel
+        working-directory: macos
+        run: swift test
+      - name: Compilar para Apple Silicon y crear DMG
+        env:
+          CLICKLIVE_ARCH: arm64
+        run: ./macos/package.sh
       - uses: actions/upload-artifact@v7
         with:
           name: ClickLive-macOS

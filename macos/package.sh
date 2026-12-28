@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 arch="${CLICKLIVE_ARCH:-$(uname -m)}"
 swift build -c release --arch "$arch"
 bin=$(swift build -c release --arch "$arch" --show-bin-path)
-lipo -verify_arch "$arch" "$bin/ClickLive"
+lipo "$bin/ClickLive" -verify_arch "$arch"
 mkdir -p ../dist
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
