@@ -7,11 +7,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-15, windows-latest]
+        os: [macos-26, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with:
           node-version: 24
       - run: npm ci && npm run build
@@ -22,7 +22,7 @@ jobs:
           swift test
           ./package.sh
       - if: runner.os == 'Windows'
-        uses: actions/setup-dotnet@v4
+        uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 10.0.x
       - if: runner.os == 'Windows'
@@ -32,7 +32,7 @@ jobs:
           $p = Start-Process dist/windows/ClickLive.exe -ArgumentList '--test' -Wait -PassThru -NoNewWindow
           if ($p.ExitCode) { Get-Content checks-error.txt -ErrorAction SilentlyContinue; exit 1 }
           & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" windows/setup.iss
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ClickLive-${{ runner.os }}
           if-no-files-found: error
