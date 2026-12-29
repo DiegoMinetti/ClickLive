@@ -1,5 +1,6 @@
-import { useState } from "react";
-import { canConnect, localLibrary, saveDownload } from "./mobile";
+import { useState, useEffect } from "react";
+import { serverOrigin } from "./connection.mjs";
+import { scanQR, canConnect, localLibrary, saveDownload } from "./mobile";
 
 import { downloadPlan, type Song, type EventList } from "./personal.mjs";
 export type Proposal = { id: string; author: string; lines: string[] };
@@ -14,30 +15,38 @@ export function Connection({ connect }: { connect: (origin: string) => void }) {
     }
   });
   const [error, warn] = useState("");
-  function join() {
+  function join(input = address, scan = false) {
     if (!canConnect()) return warn("Esperá a que termine el guardado.");
     try {
-      const raw = address.trim();
-      const url = new URL(raw.includes("://") ? raw : "https://" + raw);
+      const origin = serverOrigin(input, scan);
+      setAddress(origin);
+      warn("");
       if (
-        url.protocol !== "https:" ||
-        url.username ||
-        url.password ||
-        url.pathname !== "/" ||
-        url.search ||
-        url.hash ||
-        !url.hostname
+        scan &&
+        !confirm("¿Conectar a " + origin + "? Se detendrá el click personal.")
       )
-        throw Error();
-      if (!raw.includes("://") && !url.port) url.port = "8080";
+        return;
       try {
-        localStorage.setItem("clicklive.address", url.origin);
+        localStorage.setItem("clicklive.address", origin);
       } catch {}
-      connect(url.origin);
-    } catch {
-      warn("Ingresá la dirección HTTPS que muestra ClickLive.");
+      connect(origin);
+    } catch (e) {
+      warn(
+        e instanceof Error && e.message.startsWith("Activá")
+          ? e.message
+          : "Ingresá la dirección HTTPS o escaneá el QR local de ClickLive.",
+      );
     }
   }
+  useEffect(() => {
+    function receive(event: Event) {
+      const { url, message } = (event as CustomEvent).detail;
+      if (message) warn(message);
+      else if (url) join(url, true);
+    }
+    window.addEventListener("clicklive-qr", receive);
+    return () => window.removeEventListener("clicklive-qr", receive);
+  }, [connect]);
   return (
     <details className="block">
       <summary>Conectar a ClickLive</summary>
@@ -45,6 +54,14 @@ export function Connection({ connect }: { connect: (origin: string) => void }) {
         Usá la misma red y la dirección segura de la computadora. Al conectar se
         detiene el click personal. Vos elegís qué enviar.
       </p>
+      <button
+        onClick={() => {
+          warn("");
+          scanQR();
+        }}
+      >
+        Escanear QR
+      </button>
       <input
         aria-label="Dirección de ClickLive"
         type="url"
@@ -53,7 +70,7 @@ export function Connection({ connect }: { connect: (origin: string) => void }) {
         value={address}
         onChange={(e) => setAddress(e.target.value)}
       />
-      <button disabled={!address.trim()} onClick={join}>
+      <button disabled={!address.trim()} onClick={() => join()}>
         Conectar
       </button>
       {error && <p role="alert">{error}</p>}

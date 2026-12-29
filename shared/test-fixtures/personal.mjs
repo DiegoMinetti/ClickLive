@@ -87,3 +87,29 @@ const full = {
 assert.throws(() => downloadPlan(full, { songs: [c], sets: [] }), /500/);
 assert.equal(downloadPlan(personal, { songs: [a], sets: [] }).songCount, 0);
 console.log("Descarga selectiva OK");
+
+import { serverOrigin } from "../../web/connection.mts";
+assert.equal(serverOrigin("192.168.1.8"), "https://192.168.1.8:8080");
+for (const host of [
+  "clicklive.local",
+  "192.168.1.13",
+  "172.31.6.3",
+  "10.0.0.8",
+])
+  assert.equal(
+    serverOrigin("https://" + host + ":8090/", true),
+    "https://" + host + ":8090",
+  );
+for (const invalid of [
+  "http://clicklive.local",
+  "javascript:alert(1)",
+  "https://192.168.1.8.example.com",
+  "https://example.com",
+  "https://10.1.1.2/?pin=1",
+  "https://user@10.0.0.2",
+  "https://10.1.1.3/ws",
+  "https://172.32.1.1",
+  "clicklive.local",
+])
+  assert.throws(() => serverOrigin(invalid, true));
+console.log("Direcciones QR OK");

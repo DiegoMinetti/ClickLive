@@ -21,7 +21,41 @@ for (const name of ["127.0.0.1", "clicklive.local"]) {
   let body = "";
   for await (const chunk of response) body += chunk;
   assert.match(body, /ClickLive/);
-  const connect = (from) => new WebSocket(origin + "/ws", { ...options, origin: from });
+  for (const path of [
+    "/?personal",
+    "/sw.js",
+    "/actualizar.html",
+    "/manifest.webmanifest",
+    "/192.png",
+    "/512.png",
+    "/logo.svg",
+    "/personal-click.js",
+    "/icon.svg",
+  ]) {
+    const [asset] = await once(get(origin + path, options), "response");
+    assert.equal(asset.statusCode, 200, path);
+    const data = [];
+    for await (const chunk of asset) data.push(chunk);
+    const content = Buffer.concat(data);
+    assert(content.length > 0);
+    if (path === "/manifest.webmanifest") {
+      assert.match(
+        asset.headers["content-type"],
+        /^application\/manifest\+json/,
+      );
+      assert.equal(JSON.parse(content).start_url, "/?app");
+    }
+    if(path==="/actualizar.html"){
+      assert(!content.includes("__BUILD__"));
+      assert(content.includes("Actualizar ahora"));
+    }
+    if (path === "/sw.js") {
+      assert.match(asset.headers["content-type"], /javascript/);
+      assert(!content.includes("__BUILD__"));
+    }
+  }
+  const connect = (from) =>
+    new WebSocket(origin + "/ws", { ...options, origin: from });
   const ws = connect(origin);
   await once(ws, "open");
   ws.send(JSON.stringify({ v: 1, type: "state" }));
@@ -31,5 +65,5 @@ for (const name of ["127.0.0.1", "clicklive.local"]) {
   bad.on("error", () => {});
   bad.on("open", () => bad.send(JSON.stringify({ v: 1, type: "state" })));
   bad.on("message", () => assert.fail("Origen no autorizado"));
-  await new Promise(resolve => bad.on("close", resolve));
+  await new Promise((resolve) => bad.on("close", resolve));
 }

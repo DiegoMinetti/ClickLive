@@ -225,6 +225,14 @@ final class PersonalController: UIViewController, WKScriptMessageHandler, WKUIDe
           data["v"] as? Int == 1, let type = data["type"] as? String else { return }
     do {
       switch type {
+      case "scan":
+        guard presentedViewController == nil else { return }
+        let scanner = QRScanner()
+        scanner.modalPresentationStyle = .fullScreen
+        scanner.complete = { [weak self] value, error in
+          self?.emit("qr", ["url":value, "message":error])
+        }
+        present(scanner, animated:true)
       case "connect":
         if let origin = data["origin"] as? String, let id = data["session"] as? String { connect(origin, id) }
       case "network":
@@ -276,5 +284,70 @@ final class PersonalController: UIViewController, WKScriptMessageHandler, WKUIDe
        let json = try? String(contentsOf: url, encoding: .utf8) {
       emit("incoming", ["json": json])
     } else { emit("error", ["message":"Elegí un JSON válido de hasta 1 MB."]) }
+  }
+}
+
+final class QRScanner: UIViewController, AVCaptureMetadataOutputObjectsDelegate {
+  var complete: ((String,String) -> Void)?
+  private let capture = AVCaptureSession()
+  private let queue = DispatchQueue(label: "ClickLive.QR")
+  private lazy var preview = AVCaptureVideoPreviewLayer(session: capture)
+  private var done = false
+
+  override func viewDidLoad() {
+    super.viewDidLoad()
+    view.backgroundColor = .black
+    preview.videoGravity = .resizeAspectFill
+    view.layer.addSublayer(preview)
+    let cancel = UIButton(configuration: .filled())
+    cancel.setTitle("Apuntá al QR de ClickLive · Cancelar", for: .normal)
+    cancel.addAction(UIAction { [weak self] _ in self?.finish() }, for: .touchUpInside)
+    cancel.translatesAutoresizingMaskIntoConstraints = false
+    view.addSubview(cancel)
+    NSLayoutConstraint.activate([
+      cancel.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+      cancel.bottomAnchor.constraint(equalTo: view.safeAreaLayoutGuide.bottomAnchor, constant: -24),
+      cancel.widthAnchor.constraint(lessThanOrEqualTo: view.widthAnchor, constant: -24)
+    ])
+  }
+  override func viewDidLayoutSubviews() {
+    super.viewDidLayoutSubviews()
+    preview.frame = view.bounds
+  }
+  override func viewDidAppear(_ animated: Bool) {
+    super.viewDidAppear(animated)
+    AVCaptureDevice.requestAccess(for: .video) { [weak self] granted in
+      DispatchQueue.main.async { self?.start(granted) }
+    }
+  }
+  private func start(_ granted: Bool) {
+    guard !done else { return }
+    let output = AVCaptureMetadataOutput()
+    guard granted, let camera = AVCaptureDevice.default(for: .video),
+      let input = try? AVCaptureDeviceInput(device: camera), capture.canAddInput(input),
+      capture.canAddOutput(output) else {
+      finish(error:"No se pudo usar la cámara. Revisá el permiso o ingresá la dirección.")
+      return
+    }
+    capture.addInput(input)
+    capture.addOutput(output)
+    output.setMetadataObjectsDelegate(self, queue: .main)
+    guard output.availableMetadataObjectTypes.contains(.qr) else {
+      finish(error:"Ingresá la dirección de ClickLive.")
+      return
+    }
+    output.metadataObjectTypes = [.qr]
+    queue.async { [capture] in capture.startRunning() }
+  }
+  func metadataOutput(_ output: AVCaptureMetadataOutput, didOutput objects: [AVMetadataObject], from connection: AVCaptureConnection) {
+    if let code = objects.first as? AVMetadataMachineReadableCodeObject, let url = code.stringValue {
+      finish(url)
+    }
+  }
+  private func finish(_ url:String = "", error:String = "") {
+    guard !done else { return }
+    done = true
+    queue.async { [capture] in capture.stopRunning() }
+    dismiss(animated:true) { [complete] in complete?(url,error) }
   }
 }

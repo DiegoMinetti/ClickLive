@@ -11,7 +11,7 @@ PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
 OutputDir=..\dist
-OutputBaseFilename=ClickLive-Setup
+OutputBaseFilename=ClickLive-Setup-{#ClickLiveVersion}
 Compression=lzma2
 [Files]
 Source: "..\dist\windows\*"; DestDir: "{app}"; Flags: recursesubdirs ignoreversion

@@ -6,6 +6,8 @@ import {
   type Library,
 } from "./personal.mjs";
 
+import { personalAudio } from "./personalAudio";
+let webAudio: ReturnType<typeof personalAudio> | undefined;
 type Bridge = { postMessage: (message: string) => void };
 type Status = {
   playing: boolean;
@@ -24,7 +26,35 @@ const bridge =
     ? (host.ClickLive ?? host.webkit?.messageHandlers?.clicklive)
     : undefined;
 export const personal = !!bridge;
+const personalKey = "clicklive.personal.v2";
+let previous: string | null = null;
+export function readPersonal() {
+  previous = localStorage.getItem(personalKey);
+  library = previous === null ? initial() : loadLibrary(JSON.parse(previous));
+  loaded = true;
+}
+function writePersonal(next: Library, backup: boolean) {
+  if (!loaded || localStorage.getItem(personalKey) !== previous)
+    throw Error(
+      "Cambió la biblioteca en otra pestaña. Volvé a abrir Personal.",
+    );
+  const json = JSON.stringify(next);
+  if (backup && previous !== null)
+    localStorage.setItem(personalKey + ".backup", previous);
+  localStorage.setItem(personalKey, json);
+  previous = json;
+  library = next;
+}
+export function scanQR() {
+  post("scan");
+}
 function post(type: string, fields: object = {}) {
+  if (!bridge) {
+    if (type === "start") void webAudio?.start();
+    if (type === "stop") webAudio?.stop();
+    if (type === "output") void webAudio?.output();
+    return;
+  }
   bridge!.postMessage(JSON.stringify({ v: 1, type, ...fields }));
 }
 let library = initial(),
@@ -65,6 +95,13 @@ function drain() {
         continue;
       }
       pending = apply(library, type, data, status.playing);
+      if (!bridge) {
+        writePersonal(pending, type === "import");
+        webAudio?.update();
+        pending = undefined;
+        refresh();
+        continue;
+      }
       writing = true;
       post("save", {
         json: JSON.stringify(pending),
@@ -92,8 +129,46 @@ export function mobileSend(type: string, data: object = {}) {
 export function openPersonal(update: typeof publish, error: typeof warn) {
   publish = update;
   warn = error;
+  if (!bridge) {
+    webAudio = personalAudio(params, (next, message) => {
+      status = next;
+      if (message !== undefined) warn(message);
+      refresh();
+    });
+    status = { playing: false, ready: webAudio.available, beat: 0 };
+    try {
+      readPersonal();
+      refresh();
+    } catch {
+      warn(
+        "No se pudo abrir Personal. Revisá el almacenamiento del navegador.",
+      );
+    }
+    function reload(e: StorageEvent) {
+      if (e.key === personalKey || e.key === null) {
+        try {
+          webAudio?.stop();
+          readPersonal();
+          refresh();
+        } catch {
+          warn("No se pudo actualizar Personal.");
+        }
+      }
+    }
+    window.addEventListener("storage", reload);
+    return () => {
+      webAudio?.dispose();
+      webAudio = undefined;
+      window.removeEventListener("storage", reload);
+    };
+  }
   host.clickLiveReceive = (event) => {
     switch (event.type) {
+      case "qr":
+        window.dispatchEvent(
+          new CustomEvent("clicklive-qr", { detail: event }),
+        );
+        break;
       case "loaded":
         try {
           library = event.json
@@ -174,6 +249,14 @@ export function canConnect() {
 let download: { next: Library; finish: (ok: boolean) => void } | undefined;
 export function saveDownload(next: Library, finish: (ok: boolean) => void) {
   if (download || !canConnect()) return finish(false);
+  if (!bridge) {
+    try {
+      writePersonal(next, true);
+    } catch {
+      return finish(false);
+    }
+    return finish(true);
+  }
   download = { next, finish };
   try {
     post("save", { json: JSON.stringify(next), backup: true });

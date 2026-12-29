@@ -14,11 +14,17 @@ if [ ! -f "$jar" ]; then
   mv "$jar.tmp" "$jar"
 fi
 echo "eed0fb6f5ef5db17d087039f1e829cfe827363b2863265258a96f0ed323313b7  $jar" | shasum -a 256 -c -
+qr="$out/zxing-core-3.5.3.jar"
+if [ ! -f "$qr" ]; then
+  curl -fsSL https://repo.maven.apache.org/maven2/com/google/zxing/core/3.5.3/core-3.5.3.jar -o "$qr.tmp"
+  mv "$qr.tmp" "$qr"
+fi
+echo "8d8064c1636fdaef7189dd9055c7d59950a8940a12f2293956446ec3c109fd82  $qr" | shasum -a 256 -c -
 cp web/public/512.png "$out/res/drawable-nodpi/icon.png"
 "$tools/aapt2" compile --dir "$out/res" -o "$out/resources.zip"
 "$tools/aapt2" link -I "$platform" --manifest mobile/android/AndroidManifest.xml -A mobile/dist/web -o "$out/base.apk" "$out/resources.zip"
-javac -classpath "$jar" -encoding UTF-8 -source 8 -target 8 -bootclasspath "$platform:$tools/core-lambda-stubs.jar" -d "$out/classes" mobile/android/*.java
-"$tools/d8" --min-api 28 --lib "$platform" --output "$out/dex" "$jar" "$out"/classes/com/clicklive/personal/*.class
+javac -classpath "$jar:$qr" -encoding UTF-8 -source 8 -target 8 -bootclasspath "$platform:$tools/core-lambda-stubs.jar" -d "$out/classes" mobile/android/*.java
+"$tools/d8" --min-api 28 --lib "$platform" --output "$out/dex" "$jar" "$qr" "$out"/classes/com/clicklive/personal/*.class
 (cd "$out/dex" && zip -q -j ../base.apk classes.dex)
 "$tools/zipalign" -f 4 "$out/base.apk" "$out/aligned.apk"
 # A local testing certificate only. Release signing is separate.

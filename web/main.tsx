@@ -1,16 +1,33 @@
 import { useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
+import {
+  Offline,
+  installed,
+  OfflineError,
+  prepareOffline,
+  preferRemote,
+  rememberMode,
+} from "./Offline";
 import { Connection, Share, Invite, Inbox, type Proposal } from "./Sharing";
 import {
   personal as mobile,
   MobileSocket,
   mobileSend,
+  readPersonal,
   openPersonal,
 } from "./mobile";
 import type { Song, EventList } from "./personal.mjs";
+const webApp = !mobile && isSecureContext && "serviceWorker" in navigator;
+const query = new URLSearchParams(location.search);
+const offlineWeb =
+  webApp &&
+  (query.has("personal") ||
+    (!query.has("control") &&
+      (!navigator.onLine ||
+        ((installed || query.has("app")) && !preferRemote()))));
 let address = "",
-  personal = mobile,
+  personal = mobile || offlineWeb,
   notice = "";
 const roles = {
   pending: "Pendiente",
@@ -102,7 +119,10 @@ function send(type: string, data: object = {}) {
         v: 1,
         type,
         mobile:
-          address && (type === "state" || type === "auth") ? true : undefined,
+          (address || (webApp && installed)) &&
+          (type === "state" || type === "auth")
+            ? true
+            : undefined,
         token: type === "state" || type === "auth" ? token : undefined,
         ...data,
       }),
@@ -311,7 +331,7 @@ function Navigation({ state }: { state: State }) {
 function Files({ state }: { state: State }) {
   const file = useRef<HTMLInputElement>(null);
   function download() {
-    if (personal) return mobileSend("export");
+    if (personal && mobile) return mobileSend("export");
     const a = document.createElement("a");
     a.href = URL.createObjectURL(
       new Blob(
@@ -346,7 +366,9 @@ function Files({ state }: { state: State }) {
         confirm(
           "¿Reemplazar la biblioteca y los repertorios por " +
             archive.songs.length +
-            " canciones? Quedará una copia de la lista anterior en la computadora.",
+            (offlineWeb
+              ? " canciones en Personal?"
+              : " canciones? Quedará una copia de la lista anterior en la computadora."),
         )
       )
         send("import", { archive });
@@ -363,7 +385,7 @@ function Files({ state }: { state: State }) {
           hidden={!!state.access && state.access.role !== "admin"}
           disabled={state.live || state.playing}
           onClick={() =>
-            personal ? mobileSend("pick") : file.current?.click()
+            personal && mobile ? mobileSend("pick") : file.current?.click()
           }
         >
           Importar
@@ -787,7 +809,8 @@ function SettingsScreen({
       </header>
       <h1>{es.settings}</h1>
       {notice && <p role="alert">{notice}</p>}
-      {personal && <Connection connect={switchMode} />}
+      {personal && mobile && <Connection connect={switchMode} />}
+      {webApp && <Offline personal={offlineWeb} playing={state.playing} />}
       {address && (
         <div className="block">
           <small>{address}</small>
@@ -800,7 +823,7 @@ function SettingsScreen({
           )}
         </div>
       )}
-      {address && state.access && !state.live && (
+      {(address || webApp) && state.access && !state.live && (
         <>
           {savedInvite && <p role="status">{savedInvite}</p>}
           {state.sets
@@ -835,10 +858,10 @@ function SettingsScreen({
             .map((d) => d.id)}
         />
       )}
-      {address && state.access && !state.live && (
+      {(address || webApp) && state.access && !state.live && (
         <Share send={send} status={state.receipt} />
       )}
-      {address && state.access && !state.live && (
+      {(address || webApp) && state.access && !state.live && (
         <Share
           onSaved={() => refreshPersonal((n) => n + 1)}
           source={{ songs: state.songs, sets: state.sets ?? [] }}
@@ -852,7 +875,7 @@ function SettingsScreen({
           send={send}
         />
       )}
-      {personal && (
+      {personal && mobile && (
         <div className="block">
           <h3>Biblioteca personal</h3>
           <small>
@@ -1085,7 +1108,17 @@ function App() {
     (!state.readOnly || (!snapshot?.readOnly && access?.role === "musician"));
   useEffect(() => {
     if (personal) return openPersonal(set, warn);
-    let heartbeat: number;
+    if (webApp) {
+      try {
+        readPersonal();
+      } catch {
+        warn("No se pudo abrir la biblioteca personal.");
+      }
+    }
+    let heartbeat: number,
+      retry: number,
+      seen = Date.now();
+    let connected = false;
     function connect() {
       socket = address
         ? new MobileSocket(address)
@@ -1094,8 +1127,8 @@ function App() {
               location.host +
               "/ws",
           );
-      let seen = Date.now(),
-        waiting = false;
+      seen = Date.now();
+      let waiting = false;
       heartbeat = window.setInterval(() => {
         if (Date.now() - seen > 12000) {
           socket.close();
@@ -1122,7 +1155,11 @@ function App() {
           warn("");
           acknowledge((n) => n + 1);
         }
-        if (address && m.type === "invitation" && typeof m.id === "string") {
+        if (
+          (address || webApp) &&
+          m.type === "invitation" &&
+          typeof m.id === "string"
+        ) {
           offer((prev) =>
             prev.includes(m.id) ? prev : [...prev, m.id].slice(-32),
           );
@@ -1149,7 +1186,14 @@ function App() {
         if (m.type === "devices") listDevices(m.devices);
         if (m.type === "auth") ask(true);
         if (m.type === "state") {
-          if (address)
+          if (
+            webApp &&
+            !connected &&
+            (installed || query.has("control") || query.has("app"))
+          )
+            rememberMode("control");
+          connected = true;
+          if (address || webApp)
             offer((prev) =>
               prev.filter((id) => m.sets?.some((s: EventList) => s.id === id)),
             );
@@ -1182,18 +1226,48 @@ function App() {
             "",
             "Se cerró la conexión. Revisá la red, la dirección HTTPS y la confianza del certificado.",
           );
-        else setTimeout(connect, 1500);
+        else if (webApp && !navigator.onLine && !query.has("control"))
+          location.replace("/?personal");
+        else {
+          if (
+            webApp &&
+            !connected &&
+            (installed || query.has("app")) &&
+            !query.has("control")
+          ) {
+            location.replace("/?personal");
+            return;
+          }
+          warn(
+            navigator.onLine
+              ? "No se pudo conectar a " +
+                  location.host +
+                  ". Revisá la red y el certificado."
+              : "Sin red. Podés usar Personal.",
+          );
+          retry = window.setTimeout(connect, 1500);
+        }
       };
     }
     connect();
     const wake = () => {
-      if (!document.hidden)
-        navigator.wakeLock?.request("screen").catch(() => {});
+      if (document.hidden) return;
+      navigator.wakeLock?.request("screen").catch(() => {});
+      if (mobile) return;
+      if (socket.readyState === 3) {
+        window.clearTimeout(retry);
+        connect();
+      } else if (Date.now() - seen > 12000) socket.close();
     };
+    window.addEventListener("online", wake);
+    window.addEventListener("pageshow", wake);
     wake();
     document.addEventListener("visibilitychange", wake);
     return () => {
       document.removeEventListener("visibilitychange", wake);
+      window.removeEventListener("online", wake);
+      window.removeEventListener("pageshow", wake);
+      window.clearTimeout(retry);
       clearInterval(heartbeat);
       socket.onclose = () => {};
       socket.close();
@@ -1346,6 +1420,17 @@ function App() {
             </button>
           )}
         </header>
+        {webApp && !personal && !canConfigure && !stage && (
+          <button
+            onClick={() => {
+              rememberMode("personal");
+              location.assign("/?personal");
+            }}
+          >
+            Abrir Personal
+          </button>
+        )}
+        {webApp&&!personal&&!state&&!access&&!auth&&!stage&&error&&<button onClick={()=>location.assign("/actualizar.html")}>Actualizar ClickLive</button>}
         {address && !stage && (
           <button onClick={() => switchMode("")}>Volver a Personal</button>
         )}
@@ -1479,7 +1564,9 @@ function App() {
               )}
             </div>
             {!state.ready &&
-              (personal ? (
+              (offlineWeb && typeof AudioWorkletNode === "undefined" ? (
+                <small>Este navegador no admite el click local.</small>
+              ) : personal ? (
                 <button onClick={() => mobileSend("output")}>
                   Elegir salida de audio
                 </button>
@@ -1538,6 +1625,10 @@ function switchMode(origin: string, message = "") {
   history.replaceState(null, "", "#configuracion");
   root.render(<App key={origin} />);
 }
-root.render(<App />);
-if (!personal && isSecureContext && "serviceWorker" in navigator)
-  navigator.serviceWorker.register("/sw.js");
+root.render(
+  <>
+    {webApp && <OfflineError />}
+    <App />
+  </>,
+);
+if (webApp) prepareOffline();

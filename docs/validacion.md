@@ -99,3 +99,12 @@ Pendiente en Windows x64 con hardware. Verificar apertura de DVS, frecuencia inf
 - Probar pérdida de red, reconexión, bloqueo del remitente, En vivo, solo lectura, autoaprobación y cambio concurrente. Confirmar que no haya envíos automáticos y que volver a Personal no modifique el transporte compartido.
 - En Guardar en Personal, descargar dos repertorios con canciones en común y una versión local distinta. Cancelar primero y luego confirmar. Repetir la descarga, reiniciar sin red y verificar las dos versiones, el orden y la ausencia de duplicados.
 - Desde PC, Mac y un administrador remoto, invitar a dos celulares y dejar un tercero sin marcar. Comprobar los códigos, descartar en uno y guardar en otro. Repetir con un músico bloqueado, En vivo y solo lectura. Verificar que no se interrumpa la reproducción y que al desconectar desaparezcan los avisos pendientes.
+
+## QR y PWA
+
+- En iOS y Android físicos, permitir y denegar cámara. Cancelar, escanear un código ajeno, probar HTTP y confirmar el QR HTTPS del anfitrión por nombre y por IP. Comprobar que no se comparta la biblioteca al conectar y que la cámara se libere al salir.
+- Instalar en Safari y Chrome con certificado de confianza. Abrir el icono con el servidor en línea, comprobar el aviso de disponibilidad en Configuración y cerrar la app. Apagar el servidor, pasar a modo avión, abrir, crear y ordenar temas y repertorios, cerrar y volver a abrir. Verificar que persistan y exportar JSON.
+- Reconectar desde Configuración y comprobar que la biblioteca del equipo y la personal permanezcan separadas. Verificar que el click personal se detenga antes de conectar y que el navegador quede en silencio en modo compartido.
+
+- En Personal, sin red y con volumen bajo, probar Inicio, Detener, tempo, acento, figura, tres sonidos y volumen. Verificar pausa al ocultar la app, cambiar de canción o perder una salida. Comprobar por separado qué cambios de ruta informa cada navegador.
+- Probar actualización con otra pestaña abierta, luego cerrarla y aplicar desde Configuración. Verificar que se conserven las listas, que se reconecte al recuperar la red en modo compartido y que Personal nunca conecte automáticamente mientras suena.

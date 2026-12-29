@@ -120,6 +120,9 @@ public final class Main extends Activity {
             if(c.getInt("v")!=1)return;
             type=c.getString("type");
             switch(type){
+                case "scan":
+                    if (active) startActivityForResult(new Intent(this, Scan.class), 3);
+                    break;
                 case "connect": connect(c.getString("origin"), c.getString("session")); break;
                 case "network":
                     if (remote != null && c.getString("session").equals(connection)) remote.sendText(c.getString("text"));
@@ -157,6 +160,10 @@ public final class Main extends Activity {
     }
     @Override protected void onActivityResult(int code,int result,Intent intent) {
         super.onActivityResult(code,result,intent);
+        if(code==3){
+            if(intent!=null)emit("qr","url",intent.getStringExtra("url"),"message",intent.getStringExtra("message"));
+            return;
+        }
         if(result!=RESULT_OK || intent==null || intent.getData()==null)return;
         try {
             if(code==1){

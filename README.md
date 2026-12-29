@@ -10,7 +10,7 @@ Los instaladores de prueba pueden generar advertencias de seguridad. La aplicaci
 
 ## Ensayo personal sin computadora
 
-Las [apps móviles de prueba para iOS y Android](mobile/README.md) incluyen metrónomo nativo, canciones y repertorios sin conexión. **Personal** identifica la biblioteca del teléfono. Para controlar la computadora, abrí **Configuración → Conectar a ClickLive** e ingresá su dirección HTTPS. La biblioteca personal queda separada y el click local se detiene.
+Las [apps móviles de prueba para iOS y Android](mobile/README.md) incluyen metrónomo nativo, canciones y repertorios sin conexión. **Personal** identifica la biblioteca del teléfono. Para controlar la computadora, abrí **Configuración → Conectar a ClickLive** y tocá **Escanear QR** o ingresá la dirección HTTPS. La biblioteca personal queda separada y el click local se detiene.
 
 Con [permisos por dispositivo](#permisos-por-dispositivo), músicos, directores y administradores pueden abrir **Enviar desde Personal** y elegir canciones y repertorios. Confirmá el envío. En la computadora u otro dispositivo administrador, abrí **Configuración → Propuestas** para revisar y aprobar o rechazar el conjunto. [Detalles y límites](mobile/README.md#enviar-a-la-computadora).
 
@@ -143,7 +143,22 @@ En la computadora, abrí **Configuración → Conexión**, guardá y reiniciá C
 
 En automático y HTTP se anuncia el **Nombre local** por mDNS en la interfaz elegida. Si hay varios anfitriones, asignales nombres distintos, por ejemplo `clicklive-2.local`. Si el anuncio falla, el QR usa la IP. Si el celular o la red bloquean mDNS, escribí la URL por IP que aparece junto al QR. El cambio de IP o nombre no requiere reinstalar la misma raíz.
 
-La PWA y el bloqueo de pantalla dependen del navegador y del contexto seguro. Al actualizar, cerrá todas las pestañas y volvé a abrir. La caché se limita a la interfaz. Sin conexión no hay control remoto.
+### Instalar la PWA
+
+1. En la computadora elegí **Configuración → Conexión → HTTPS automático**, guardá y reiniciá. Completá la configuración de confianza de la raíz indicada arriba. El acceso HTTP por IP de red local no habilita la instalación sin conexión.
+2. Abrí el QR de la computadora con la cámara del teléfono en Safari o Chrome. En Configuración elegí **Instalar ClickLive** si aparece. También podés usar **Compartir → Agregar a la pantalla de inicio** en iPhone o el menú de instalación de Android.
+3. Abrí el icono desde la pantalla de inicio con la computadora todavía disponible. Entrá a Configuración y esperá **Personal listo para usar sin conexión**. Ahora podés cerrar el servidor, activar el modo avión y volver a abrir la PWA.
+4. En Personal podés crear, editar y ordenar canciones y repertorios, configurar el click e importar y exportar copias JSON. Tocá **Iniciar** para escuchar el click sin red. Usá volumen bajo al probar. **Conectar a ClickLive** detiene el sonido local antes de volver al control de la computadora.
+
+El click de la PWA requiere un navegador con AudioWorklet. Mantener Personal en primer plano evita pausas al bloquear la pantalla o cambiar de aplicación. Si el navegador informa un cambio de salida, se detiene. Elegí la salida en el navegador o el sistema y volvé a iniciar. Los avisos de cambio de dispositivo dependen del navegador. En modo compartido el único motor es el de la computadora.
+
+**Reconexión y actualizaciones**
+
+- Usá la dirección completa que figura junto al QR, con HTTPS y puerto. En el primer inicio la PWA abre Personal. Tras una conexión correcta recuerda el modo compartido. Si al abrir desde el icono el servidor no responde, vuelve a Personal. También podés elegir **Abrir Personal** sin esperar. Una sesión personal nunca cambia de modo por recuperar Wi-Fi.
+- Si aparece “Reconectando”, revisá que la computadora esté en la misma red y que el dispositivo confíe en la raíz. Aceptar una advertencia del navegador puede mostrar la página sin habilitar la instalación ni la conexión de control. En Mac verificá el certificado de ClickLive en Acceso a Llaveros y autorizá SSL solo para una raíz de confianza. Cada dispositivo requiere su propia configuración.
+- La PWA busca versiones al abrir, recuperar la red o volver al primer plano. Se descarga el conjunto de archivos antes de usarlo. Cerrá todas las ventanas de ClickLive y abrí de nuevo, o elegí **Actualizar ClickLive** en Configuración si hay una versión en espera. El botón está deshabilitado durante la reproducción. No hace falta borrar datos para actualizar.
+
+La biblioteca web se guarda en el almacenamiento local del navegador, separado por dirección y puerto. Usá siempre el mismo nombre local. Borrar datos del sitio o una limpieza de almacenamiento puede eliminarla. Hacé copias periódicas. La caché del servicio incluye la interfaz, los iconos y el motor del click personal. Nunca copia automáticamente la biblioteca compartida, el PIN ni las sesiones.
 
 El PIN se guarda en texto claro en el JSON local del usuario. No reutilices contraseñas ni compartas ese archivo. Revocar cierra las sesiones. Sin PIN los navegadores vuelven a entrar automáticamente. Para excluir a alguien cambiá el PIN.
 
@@ -184,6 +199,6 @@ dist/windows/ClickLive.exe
 
 En macOS las pruebas de integración usan los puertos locales 18438 y 18439 y ws como cliente de prueba para controlar Origin. GitHub Actions compila y prueba Windows y macOS por separado. Los cambios en web o shared activan ambas plataformas. Cada flujo admite ejecución manual y publica su propio paquete. No se requiere Node ni SDK en las computadoras de los músicos.
 
-Cada push a `main` compila y prueba ambas plataformas. Si las dos pasan, GitHub Actions crea la etiqueta y publica los instaladores juntos en Releases. La versión empieza en `v0.4.6` y suma uno por ejecución del flujo de publicación. Si falla una compilación, puede quedar un salto en la numeración. Los enlaces de descarga se mantienen.
+Cada push a `main` compila y prueba ambas plataformas. Si las dos pasan, GitHub Actions crea la etiqueta y publica los instaladores juntos en Releases. La versión empieza en `v0.4.6` y suma uno por ejecución del flujo de publicación. Si falla una compilación, puede quedar un salto en la numeración. Los enlaces de descarga se mantienen. Cada publicación sube los instaladores dos veces: con el número de versión en el nombre y con el nombre fijo que usan esos enlaces.
 
 El DMG contiene la aplicación firmada. Copiala a Aplicaciones antes de abrirla. El script evita dejar un .app suelto en el repositorio porque las carpetas sincronizadas pueden adjuntar metadatos de Finder que invalidan la verificación estricta.

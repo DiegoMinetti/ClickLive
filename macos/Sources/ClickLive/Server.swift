@@ -3,6 +3,17 @@ import Combine
 import NIOSSL
 import Vapor
 
+// Vapor does not infer a MIME type for the web app manifest.
+private struct ManifestHeaders: AsyncMiddleware {
+  func respond(to request: Request, chainingTo next: AsyncResponder) async throws -> Response {
+    let response = try await next.respond(to: request)
+    if request.url.path == "/manifest.webmanifest", response.status == .ok {
+      response.headers.contentType = HTTPMediaType(type: "application", subType: "manifest+json")
+    }
+    return response
+  }
+}
+
 struct NetworkChoice: Identifiable {
   let name: String
   let ip: String
@@ -339,6 +350,7 @@ final class LiveHost: ObservableObject {
             app.http.server.configuration.tlsConfiguration = .makeServerConfiguration(
               certificateChain: chain.map { .certificate($0) }, privateKey: .privateKey(pk))
           }
+          app.middleware.use(ManifestHeaders())
           app.middleware.use(FileMiddleware(publicDirectory: path, defaultFile: "index.html"))
           app.webSocket("ws", maxFrameSize: 1_048_576) { req, ws in
             guard let origin = req.headers.first(name: .origin), origins.contains(origin),

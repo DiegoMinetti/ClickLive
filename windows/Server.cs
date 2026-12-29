@@ -104,7 +104,10 @@ partial class Server(Settings config, Dispatcher dispatcher, Func<Cmd, string, b
             }
         }));
         var app = b.Build();
-        app.UseDefaultFiles(); app.UseStaticFiles();
+        var types = new Microsoft.AspNetCore.StaticFiles.FileExtensionContentTypeProvider();
+        types.Mappings[".webmanifest"] = "application/manifest+json";
+        app.UseDefaultFiles();
+        app.UseStaticFiles(new StaticFileOptions { ContentTypeProvider = types });
         app.UseWebSockets();
         app.Map("/ws", async (HttpContext ctx) =>
         {

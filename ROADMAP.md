@@ -34,6 +34,9 @@ El uso individual en computadora sigue sin configuración obligatoria, cuentas n
 
 ### 4. Ensayo personal sin conexión
 
+- [x] Instalar la PWA por HTTPS y organizar canciones y repertorios sin conexión. Escuchar el click con AudioWorklet solo en Personal y detenerlo al conectar al anfitrión nativo.
+- [x] Escanear el QR local desde iOS y Android, revisar el destino y mantener la entrada manual.
+
 - [x] Reutilizar la interfaz en iOS y Android. Guardar biblioteca y repertorios personales en el dispositivo. Crear, editar, eliminar y ordenar sin computadora.
 - [x] Click nativo en primer plano con reloj de muestras, indicador Personal y copias JSON. Detención al salir de la app o perder la salida.
 - [ ] Validar en teléfonos físicos los auriculares, las interrupciones, el bloqueo de pantalla y la pérdida de salida. Verificar la transición al control compartido al integrarlo en móvil.
