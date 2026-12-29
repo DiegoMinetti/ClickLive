@@ -8,6 +8,11 @@
 - Windows x64. Compilación cruzada self-contained. Se ejecutaron en macOS las comprobaciones portables de audio y persistencia de C# con .NET 10 en un proyecto temporal. Falta ejecutar el binario Windows.
 - El workflow está preparado. No se ejecutó GitHub Actions desde este repositorio local.
 
+## Control remoto por HTTPS
+
+- En macOS se probó en loopback la conexión WSS con la raíz local, tanto por IP como por nombre con resolución simulada. Se verificó por separado el registro y la resolución de un nombre temporal con Bonjour en lo0.
+- En ambos sistemas falta validar desde celulares reales el QR, la confianza en la raíz exportada, el acceso por IP sin mDNS y el cambio de nombre ante conflictos. Con dos placas conectadas, comprobar que el anuncio y el servidor correspondan a la elegida. Cambiar de IP, reiniciar y verificar que la misma raíz siga siendo válida. Comprobar que HTTPS no acepte HTTP y que el modo HTTP siga disponible tras reiniciar.
+
 ## Pendiente
 
 Registrar fecha, versión, sistema, interfaz, frecuencia, buffer, canal, conexiones y resultado en cada ensayo.
@@ -56,3 +61,41 @@ La compilación cruzada valida el XAML y el código de enlace. El comando de pru
 Prueba offline con ocho búferes nativos simulados. AudioChecks verifica señal exclusiva por TX 8, silencio al inhibir el render y ausencia de asignaciones administradas durante 100 renders por formato. Se probaron Float32LSB, Int16LSB, Int24LSB, Int32LSB e Int32LSB24.
 
 Pendiente en Windows x64 con hardware. Verificar apertura de DVS, frecuencia informada, medidor TX 8 y ausencia de señal en canales vecinos. Probar reinicio de ClickLive, pérdida del controlador, reconexión explícita, cambio de frecuencia, controlador ocupado y selección manual de WASAPI. Verificar que no se inicie la reproducción al reconectar.
+
+### Permisos por dispositivo
+
+- Con gestión apagada, verificar el control habitual con y sin PIN. Encender gestión con HTTPS, guardar y comprobar que una solicitud nueva no reciba canciones antes de ser aprobada.
+- Comparar los códigos en dos celulares. Asignar Administrador al primero desde la computadora y Director al segundo desde el primero. Verificar el contador, el acceso desde Configuración y la ausencia de controles administrativos en el segundo celular.
+- Con el click activo, quitar Editar, mover canciones y verificar selección y continuidad del audio. Quitar Ordenar y comprobar que desaparezcan las manijas. Cambiar a Músico y luego a Espectador. Verificar que solo el primero tenga Exportar.
+- Bloquear durante la reproducción. Comprobar que se retire la lista en todas las pestañas y siga bloqueado al reiniciar. Probar otro navegador y verificar que empiece pendiente. Recuperar el control desde la computadora y probar solo lectura global.
+
+### Historial y papelera
+
+- Editar dos canciones desde equipos distintos y deshacer solo la primera. Verificar el origen, el tempo y que se conserve la segunda edición. Intentar deshacer la misma operación desde dos administradores.
+- Borrar una canción que ocupe posiciones distintas en dos repertorios. Reiniciar y recuperarla desde la papelera. Confirmar orden y contenido. Repetir con un repertorio eliminado.
+- Deshacer una creación y recuperar el elemento de la papelera. Verificar que una edición posterior incompatible impida restaurar y que una importación se deshaga como una unidad.
+- Durante la reproducción, comprobar que se pueda consultar el historial sin restaurar. Confirmar que un director y un dispositivo en solo lectura no puedan usar history ni undo. Verificar que la pantalla principal conserve su distribución.
+
+### Modo En vivo
+
+- Con el click sonando y varias pantallas conectadas, activar y salir desde la computadora y un administrador móvil. Verificar con audio real que no se corte, reinicie ni desplace el pulso. Alternar Escenario de forma independiente.
+- Verificar que un director sin En vivo pueda elegir tema y tempo pero no quitar la protección. Otorgar y revocar el permiso durante la sesión. Confirmar que no se puedan guardar ediciones abiertas previamente, reordenar, importar ni restaurar aunque el click esté detenido.
+- Reservar el control a la computadora. Confirmar que un administrador remoto pueda seguir el pulso sin iniciar, detener ni salir del modo. Sin gestión individual, conectar una pantalla antes y otra después de entrar. La primera sigue el click y la segunda espera hasta salir.
+- En una biblioteca de prueba, activar con un repertorio elegido. Salir, modificar el repertorio y recuperar la copia previa desde el menú de copias. Verificar orden, contenido y repertorio activo. Reiniciar y comprobar que la protección no persista.
+
+### Ensayo personal en iOS y Android
+
+- Con la computadora apagada y el teléfono en modo avión, abrir la app. Confirmar el indicador Personal y la ausencia de solicitudes de red, PIN o micrófono.
+- Crear dos canciones y un repertorio, cambiar el orden y cerrar la aplicación. Abrirla, verificar selección, volumen, figura, BPM y orden. El click debe estar detenido.
+- Probar los tres sonidos, los cambios de tempo y la figura de negra con puntillo en 6/8, 9/8 y 12/8. Comprobar duración y acento con grabación de referencia en cada dispositivo físico.
+- Con volumen bajo, probar altavoz, auriculares por cable o USB y Bluetooth. Desconectar durante el click. Comprobar que se detenga sin continuar por otra salida y que pida selección explícita. Medir la latencia por separado.
+- Bloquear la pantalla, recibir una llamada y abrir otra aplicación. Verificar que al volver no se reanude el click. Durante la reproducción en primer plano, verificar que la pantalla se mantenga encendida.
+- Exportar JSON desde el teléfono e importarlo en una biblioteca de escritorio de prueba. Comprobar el camino inverso, cancelar una importación y verificar que un archivo inválido no sobrescriba la biblioteca.
+
+## Envío desde la app
+
+- En iOS y Android físicos, conectar por HTTPS a Mac y Windows, con PIN y permisos. Verificar que se detenga el motor personal y que la conexión no envíe canciones. Comprobar rechazo de certificados sin confianza.
+- Marcar un tema y dos repertorios con referencias compartidas. Dejar otro tema privado. Revisar desde la computadora y un administrador móvil, rechazar, reenviar, aprobar y deshacer. Verificar orden, referencias, historial y selección.
+- Probar pérdida de red, reconexión, bloqueo del remitente, En vivo, solo lectura, autoaprobación y cambio concurrente. Confirmar que no haya envíos automáticos y que volver a Personal no modifique el transporte compartido.
+- En Guardar en Personal, descargar dos repertorios con canciones en común y una versión local distinta. Cancelar primero y luego confirmar. Repetir la descarga, reiniciar sin red y verificar las dos versiones, el orden y la ausencia de duplicados.
+- Desde PC, Mac y un administrador remoto, invitar a dos celulares y dejar un tercero sin marcar. Comprobar los códigos, descartar en uno y guardar en otro. Repetir con un músico bloqueado, En vivo y solo lectura. Verificar que no se interrumpa la reproducción y que al desconectar desaparezcan los avisos pendientes.

@@ -1,4 +1,4 @@
-const cacheName = "clicklive-4";
+const cacheName = "clicklive-5";
 self.oninstall = (e) =>
   e.waitUntil(
     (async () => {

@@ -1,15 +1,52 @@
 import { useState, useEffect, useRef } from "react";
 import { createRoot } from "react-dom/client";
 import "./style.css";
-type Song = {
-  name: string;
+import { Connection, Share, Invite, Inbox, type Proposal } from "./Sharing";
+import {
+  personal as mobile,
+  MobileSocket,
+  mobileSend,
+  openPersonal,
+} from "./mobile";
+import type { Song, EventList } from "./personal.mjs";
+let address = "",
+  personal = mobile,
+  notice = "";
+const roles = {
+  pending: "Pendiente",
+  viewer: "Espectador",
+  musician: "Músico",
+  director: "Director",
+  admin: "Administrador",
+  blocked: "Bloqueado",
+};
+type Access = {
   id: string;
-  bpm: number;
-  meter: string;
-  dotted: boolean;
-  sound: number;
+  role: keyof typeof roles;
+  online?: boolean;
+  mobile?: boolean;
+  edit: boolean;
+  order: boolean;
+  canLive?: boolean;
+};
+type HistoryRow = {
+  id: string;
+  time: number;
+  author: string;
+  title: string;
+  trash: boolean;
+  done: boolean;
 };
 type State = {
+  proposals: Proposal[];
+  receipt: string;
+  history?: HistoryRow[];
+  access?: Access;
+  devices?: Access[];
+
+  readOnly?: boolean;
+  live?: boolean;
+  hostOnly?: boolean;
   sets?: EventList[];
   active?: string;
   current: Song;
@@ -21,8 +58,8 @@ type State = {
   activeBeats?: number;
 };
 const es = {
-  offline: "Sin conexión · Reconectando…",
-  online: "Conectado",
+  offline: personal ? "Personal" : "Sin conexión · Reconectando…",
+  online: personal ? "Personal" : "Conectado",
   audio: "Elegí una salida en la computadora",
   songs: "Canciones",
   settings: "Configuración",
@@ -39,11 +76,37 @@ const es = {
 };
 const quick = ["4/4", "3/4", "6/8"],
   compound = ["6/8", "9/8", "12/8"];
-let socket: WebSocket,
+let socket: WebSocket | MobileSocket,
   taps: number[] = [];
+function browserToken() {
+  if (!address && location.protocol !== "https:") return;
+  const key = "clicklive.device.v1" + address;
+  const fresh = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
+  try {
+    const saved = localStorage.getItem(key);
+    if (saved && /^[a-f0-9]{64}$/.test(saved)) return saved;
+    localStorage.setItem(key, fresh);
+  } catch {
+    /* La credencial dura hasta cerrar esta página. */
+  }
+  return fresh;
+}
+let token = browserToken();
 function send(type: string, data: object = {}) {
+  if (personal) return mobileSend(type, data);
   if (socket.readyState === 1)
-    socket.send(JSON.stringify({ v: 1, type, ...data }));
+    socket.send(
+      JSON.stringify({
+        v: 1,
+        type,
+        mobile:
+          address && (type === "state" || type === "auth") ? true : undefined,
+        token: type === "state" || type === "auth" ? token : undefined,
+        ...data,
+      }),
+    );
 }
 function tap() {
   const now = performance.now();
@@ -58,7 +121,7 @@ function tap() {
     });
 }
 const sounds = ["Digital", "Woodblock", "Rimshot"];
-type EventList = { id: string; name: string; ids: string[] };
+
 function activeEvent(state: State) {
   return state.sets?.find((x) => x.id === state.active);
 }
@@ -90,26 +153,32 @@ function Events({ state }: { state: State }) {
             </option>
           ))}
         </select>
-        {current && (
-          <button
-            aria-label="Editar repertorio"
-            onClick={() => {
-              setList(current);
-              search("");
-            }}
-          >
-            Editar
-          </button>
-        )}
-        <button
-          className="new"
-          onClick={() => {
-            setList({ id: "", name: "", ids: [] });
-            search("");
-          }}
-        >
-          + Repertorio
-        </button>
+        {!state.live &&
+          state.access?.edit !== false &&
+          state.access?.order !== false && (
+            <>
+              {current && (
+                <button
+                  aria-label="Editar repertorio"
+                  onClick={() => {
+                    setList(current);
+                    search("");
+                  }}
+                >
+                  Editar
+                </button>
+              )}
+              <button
+                className="new"
+                onClick={() => {
+                  setList({ id: "", name: "", ids: [] });
+                  search("");
+                }}
+              >
+                + Repertorio
+              </button>
+            </>
+          )}
       </section>
       {list && (
         <dialog
@@ -157,6 +226,7 @@ function Events({ state }: { state: State }) {
                     <button
                       type="button"
                       key={x.id}
+                      aria-label={(i < 0 ? "Incluir " : "Quitar ") + x.name}
                       aria-pressed={i >= 0}
                       onClick={() =>
                         setList({
@@ -184,6 +254,7 @@ function Events({ state }: { state: State }) {
               <button
                 className="start"
                 disabled={
+                  state.live ||
                   !list.name.trim() ||
                   new TextEncoder().encode(list.name).length > 160
                 }
@@ -191,7 +262,7 @@ function Events({ state }: { state: State }) {
                 Guardar ({list.ids.length})
               </button>
             </section>
-            {list.id && (
+            {!state.live && list.id && state.access?.role !== "director" && (
               <button
                 className="remove"
                 type="button"
@@ -240,6 +311,7 @@ function Navigation({ state }: { state: State }) {
 function Files({ state }: { state: State }) {
   const file = useRef<HTMLInputElement>(null);
   function download() {
+    if (personal) return mobileSend("export");
     const a = document.createElement("a");
     a.href = URL.createObjectURL(
       new Blob(
@@ -287,7 +359,13 @@ function Files({ state }: { state: State }) {
       <h3>Copias de seguridad</h3>
       <section>
         <button onClick={download}>Exportar</button>
-        <button disabled={state.playing} onClick={() => file.current?.click()}>
+        <button
+          hidden={!!state.access && state.access.role !== "admin"}
+          disabled={state.live || state.playing}
+          onClick={() =>
+            personal ? mobileSend("pick") : file.current?.click()
+          }
+        >
           Importar
         </button>
       </section>
@@ -303,9 +381,11 @@ function Files({ state }: { state: State }) {
         }}
       />
       <small>
-        {state.playing
-          ? "Detené el click para importar."
-          : "La copia incluye canciones y repertorios."}
+        {state.live
+          ? "Biblioteca protegida en vivo."
+          : state.playing && (!state.access || state.access.role === "admin")
+            ? "Detené el click para importar."
+            : "La copia incluye canciones y repertorios."}
       </small>
     </div>
   );
@@ -382,6 +462,7 @@ function Library({ state, current }: { state: State; current: Song }) {
         <h3>Canciones · {songs.length}</h3>
         <button
           className="new"
+          hidden={state.live || state.access?.edit === false}
           onClick={() => change({ ...current, id: "", name: "" })}
         >
           ＋ Nueva
@@ -400,12 +481,20 @@ function Library({ state, current }: { state: State; current: Song }) {
         <div className="empty">
           {query
             ? "Sin resultados"
-            : "Usá Editar para elegir canciones del evento o Nueva para crear una."}
+            : state.live
+              ? "Biblioteca protegida en vivo."
+              : "Usá Editar para elegir canciones del evento o Nueva para crear una."}
         </div>
       )}
       {visible.map((x) => (
-        <div className="track" key={x.id} data-id={x.id}>
+        <div
+          className="track"
+          data-fixed={state.live || state.access?.order === false}
+          key={x.id}
+          data-id={x.id}
+        >
           <button
+            hidden={state.live || state.access?.order === false}
             className="grip"
             aria-label={"Mover " + x.name}
             onPointerDown={(e) => beginDrag(e, x.id)}
@@ -436,6 +525,7 @@ function Library({ state, current }: { state: State; current: Song }) {
             <b>{x.bpm}</b>
           </button>
           <button
+            hidden={state.live || state.access?.edit === false}
             aria-label={"Editar " + x.name}
             onClick={() => change(x.id === current.id ? current : x)}
           >
@@ -528,7 +618,7 @@ function Library({ state, current }: { state: State; current: Song }) {
                 ))}
               </select>
             </label>
-            {song.id && (
+            {!state.live && song.id && state.access?.order !== false && (
               <section>
                 {[-1, 1].map((value) => (
                   <button
@@ -542,6 +632,7 @@ function Library({ state, current }: { state: State; current: Song }) {
                 ))}
                 <button
                   type="button"
+                  hidden={state.access?.role === "director"}
                   className="remove"
                   onClick={() => {
                     if (
@@ -567,6 +658,7 @@ function Library({ state, current }: { state: State; current: Song }) {
               <button
                 className="start"
                 disabled={
+                  state.live ||
                   !song.name.trim() ||
                   new TextEncoder().encode(song.name).length > 160
                 }
@@ -581,7 +673,95 @@ function Library({ state, current }: { state: State; current: Song }) {
   );
 }
 
+function LibraryHistory({ state }: { state: State }) {
+  const [open, expand] = useState(false),
+    [trash, showTrash] = useState(false),
+    [query, search] = useState("");
+  useEffect(() => {
+    if (open) send("history");
+  }, [open, state.songs]);
+  const rows = state.history?.filter(
+    (row) =>
+      (!trash || (row.trash && !row.done)) &&
+      row.title.toLocaleLowerCase().includes(query.toLocaleLowerCase()),
+  );
+  return (
+    <details
+      className="block history"
+      onToggle={(e) => expand(e.currentTarget.open)}
+    >
+      <summary>Historial y papelera</summary>
+      {open && (
+        <>
+          <section>
+            <button aria-pressed={!trash} onClick={() => showTrash(false)}>
+              Historial
+            </button>
+            <button aria-pressed={trash} onClick={() => showTrash(true)}>
+              Papelera
+            </button>
+          </section>
+          <input
+            type="search"
+            placeholder="Buscar canción o repertorio"
+            value={query}
+            onChange={(e) => search(e.target.value)}
+          />
+          <small>
+            {state.live
+              ? "Biblioteca protegida en vivo."
+              : state.playing
+                ? "Detené el click para restaurar."
+                : "Últimos 50 cambios de la biblioteca."}
+          </small>
+          {!rows
+            ? "Cargando…"
+            : !rows.length
+              ? query
+                ? "Sin resultados"
+                : trash
+                  ? "Papelera vacía"
+                  : "Todavía no hay cambios"
+              : rows.map((row) => (
+                  <article key={row.id}>
+                    {row.title}
+                    <small>
+                      {new Date(row.time * 1000).toLocaleString("es", {
+                        dateStyle: "short",
+                        timeStyle: "short",
+                      })}{" "}
+                      · {row.author}
+                    </small>
+                    {!row.done && (
+                      <button
+                        disabled={state.live || state.playing}
+                        onClick={() => {
+                          if (
+                            confirm(
+                              (row.trash
+                                ? "¿Restaurar este elemento?"
+                                : "¿Deshacer este cambio?") +
+                                "\n" +
+                                row.title,
+                            )
+                          )
+                            send("undo", { id: row.id });
+                        }}
+                      >
+                        {row.trash ? "Restaurar" : "Deshacer"}
+                      </button>
+                    )}
+                  </article>
+                ))}
+        </>
+      )}
+    </details>
+  );
+}
 function SettingsScreen({
+  invitations,
+  dismissInvite,
+  sent,
   state,
   back,
   error,
@@ -589,7 +769,12 @@ function SettingsScreen({
   state: State;
   back: () => void;
   error: string;
+  invitations: string[];
+  dismissInvite: (id: string) => void;
+  sent: number;
 }) {
+  const [savedInvite, showSaved] = useState("");
+  const [, refreshPersonal] = useState(0);
   const s = state.current;
   const adjustable = compound.includes(s.meter);
   return (
@@ -598,76 +783,266 @@ function SettingsScreen({
         <button className="back" onClick={back}>
           ‹ Volver
         </button>
-        <small className="ok">● {es.online}</small>
+        <small className="ok">● {state.live ? "En vivo" : es.online}</small>
       </header>
       <h1>{es.settings}</h1>
-      {error && <p role="alert">{error}</p>}
-      {state.playing && (
-        <section className="running">
-          <div>
-            En reproducción
-            <small>
-              {s.bpm} BPM · {s.meter}
-            </small>
-          </div>
-          <button onClick={() => send("stop")}>Detener</button>
-        </section>
-      )}
-      <div className="block">
-        <h3>Metrónomo</h3>
-        <label>
-          Sonido
-          <select
-            value={s.sound}
-            onChange={(e) => send("sound", { value: +e.target.value })}
-          >
-            {sounds.map((name, i) => (
-              <option value={i} key={name}>
-                {name}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          {es.pulse} · {s.meter}
-          {adjustable ? (
-            <select
-              value={+s.dotted}
-              onChange={(e) =>
-                send("meter", { meter: s.meter, dotted: !!+e.target.value })
-              }
-            >
-              <option value="0">Corchea</option>
-              <option value="1">Negra con puntillo</option>
-            </select>
-          ) : (
-            <b>{s.meter.endsWith("8") ? "Corchea" : "Negra"}</b>
+      {notice && <p role="alert">{notice}</p>}
+      {personal && <Connection connect={switchMode} />}
+      {address && (
+        <div className="block">
+          <small>{address}</small>
+          <button onClick={() => switchMode("")}>Volver a Personal</button>
+          {!state.access && (
+            <p>
+              Activá los permisos por dispositivo en la computadora para enviar
+              propuestas.
+            </p>
           )}
-        </label>
-        <small>
-          {adjustable
-            ? "Una negra con puntillo equivale a tres corcheas."
-            : "Podés elegir la figura en 6/8, 9/8 y 12/8."}
-        </small>
-        <label className="level">
-          {es.volume}
-          <output>{state.volume}%</output>
-          <input
-            type="range"
-            aria-label={es.volume}
-            min="0"
-            max="100"
-            value={state.volume}
-            onChange={(e) => send("volume", { value: +e.target.value })}
-          />
-        </label>
-      </div>
-      <Files state={state} />
+        </div>
+      )}
+      {address && state.access && !state.live && (
+        <>
+          {savedInvite && <p role="status">{savedInvite}</p>}
+          {state.sets
+            ?.filter((l) => invitations.includes(l.id))
+            .map((l) => (
+              <Share
+                key={l.id}
+                source={{ songs: state.songs, sets: [l] }}
+                invitation={l}
+                dismiss={() => dismissInvite(l.id)}
+                onSaved={() => {
+                  dismissInvite(l.id);
+                  showSaved("Guardado en Personal · " + l.name);
+                }}
+              />
+            ))}
+        </>
+      )}
+      {state.access?.role === "admin" && !state.live && !state.readOnly && (
+        <Invite
+          lists={state.sets ?? []}
+          sent={sent}
+          send={send}
+          targets={(state.devices ?? [])
+            .filter(
+              (d) =>
+                d.mobile &&
+                d.online &&
+                d.id !== state.access?.id &&
+                ["musician", "director", "admin"].includes(d.role),
+            )
+            .map((d) => d.id)}
+        />
+      )}
+      {address && state.access && !state.live && (
+        <Share send={send} status={state.receipt} />
+      )}
+      {address && state.access && !state.live && (
+        <Share
+          onSaved={() => refreshPersonal((n) => n + 1)}
+          source={{ songs: state.songs, sets: state.sets ?? [] }}
+        />
+      )}
+      {state.access?.role === "admin" && !state.readOnly && !state.live && (
+        <Inbox
+          items={state.proposals}
+          playing={state.playing}
+          own={state.access.id.slice(0, 10)}
+          send={send}
+        />
+      )}
+      {personal && (
+        <div className="block">
+          <h3>Biblioteca personal</h3>
+          <small>
+            Las canciones y los repertorios se guardan en este dispositivo.
+            Mantené la app abierta para escuchar el click.
+          </small>
+          <button disabled={state.playing} onClick={() => mobileSend("output")}>
+            Elegir salida de audio
+          </button>
+        </div>
+      )}
+      {error && <p role="alert">{error}</p>}
+      {!state.readOnly &&
+        (state.access?.role === "admin" ||
+          (state.access?.role === "director" && state.access.canLive)) && (
+          <div className="block">
+            <button
+              aria-pressed={!!state.live}
+              onClick={() => {
+                if (
+                  confirm(
+                    state.live
+                      ? "¿Salir del modo En vivo y volver a permitir cambios?"
+                      : "¿Activar el modo En vivo? Se guardará una copia y se bloquearán las ediciones. Administradores y directores podrán controlar el click.",
+                  )
+                )
+                  send("live", { value: state.live ? 0 : 1 });
+              }}
+            >
+              {state.live ? "Salir del modo En vivo" : "Activar modo En vivo"}
+            </button>
+          </div>
+        )}
+      {state.access && (
+        <div className="block">
+          <h3>
+            {roles[state.access.role]} · {state.access.id.slice(0, 10)}
+          </h3>
+          {state.access.role === "admin" && (
+            <details>
+              <summary>
+                Dispositivos y permisos (
+                {state.devices?.filter((d) => d.role === "pending").length ?? 0}{" "}
+                pendientes)
+              </summary>
+              <p>
+                Verificá el código antes de dar acceso. Los cambios son
+                inmediatos.
+              </p>
+              {state.devices
+                ?.filter((d) => d.id !== state.access?.id)
+                .map((d) => (
+                  <div key={d.id}>
+                    <label>
+                      {d.online ? "●" : "○"} {d.id.slice(0, 10)}
+                      <select
+                        value={d.role}
+                        onChange={(e) => {
+                          const role = e.target.value;
+                          if (
+                            role === "admin" &&
+                            !confirm("¿Dar control total a este dispositivo?")
+                          )
+                            return;
+                          send("assign", { id: d.id, role });
+                        }}
+                      >
+                        {Object.entries(roles).map(([key, name]) => (
+                          <option key={key} value={key}>
+                            {name}
+                          </option>
+                        ))}
+                      </select>
+                    </label>
+                    {d.role === "director" && (
+                      <section className="rights">
+                        {(["edit", "order", "canLive"] as const).map((key) => (
+                          <label key={key}>
+                            <input
+                              type="checkbox"
+                              checked={d[key]}
+                              onChange={(e) =>
+                                send("assign", {
+                                  id: d.id,
+                                  role: d.role,
+                                  edit: d.edit,
+                                  order: d.order,
+                                  canLive: d.canLive,
+                                  [key]: e.target.checked,
+                                })
+                              }
+                            />
+                            {key === "edit"
+                              ? "Editar"
+                              : key === "order"
+                                ? "Ordenar"
+                                : "En vivo"}
+                          </label>
+                        ))}
+                      </section>
+                    )}
+                  </div>
+                ))}
+            </details>
+          )}
+        </div>
+      )}
+      {!state.readOnly && (
+        <>
+          {state.playing && (
+            <section className="running">
+              <div>
+                En reproducción
+                <small>
+                  {s.bpm} BPM · {s.meter}
+                </small>
+              </div>
+              <button onClick={() => send("stop")}>Detener</button>
+            </section>
+          )}
+          <div className="block">
+            <h3>Metrónomo</h3>
+            <label>
+              Sonido
+              <select
+                value={s.sound}
+                onChange={(e) => send("sound", { value: +e.target.value })}
+              >
+                {sounds.map((name, i) => (
+                  <option value={i} key={name}>
+                    {name}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label>
+              {es.pulse} · {s.meter}
+              {adjustable ? (
+                <select
+                  value={+s.dotted}
+                  onChange={(e) =>
+                    send("meter", { meter: s.meter, dotted: !!+e.target.value })
+                  }
+                >
+                  <option value="0">Corchea</option>
+                  <option value="1">Negra con puntillo</option>
+                </select>
+              ) : (
+                <b>{s.meter.endsWith("8") ? "Corchea" : "Negra"}</b>
+              )}
+            </label>
+            <small>
+              {adjustable
+                ? "Una negra con puntillo equivale a tres corcheas."
+                : "Podés elegir la figura en 6/8, 9/8 y 12/8."}
+            </small>
+            <label className="level">
+              {es.volume}
+              <output>{state.volume}%</output>
+              <input
+                type="range"
+                aria-label={es.volume}
+                min="0"
+                max="100"
+                value={state.volume}
+                onChange={(e) => send("volume", { value: +e.target.value })}
+              />
+            </label>
+          </div>
+        </>
+      )}
+      {state.access?.role === "admin" && !state.readOnly && (
+        <LibraryHistory state={state} />
+      )}
+      {!address && <Files state={state} />}
     </main>
   );
 }
 
 function App() {
+  const [invitations, offer] = useState<string[]>([]);
+  const [sent, acknowledge] = useState(0);
+  const dismissInvite = (id: string) =>
+    offer((prev) => prev.filter((x) => x !== id));
+  const [proposals, listProposals] = useState<Proposal[]>([]),
+    [receipt, report] = useState("");
+  const [locked, setLocked] = useState(false);
+  const [entries, showEntries] = useState<HistoryRow[]>();
+  const [access, identify] = useState<Access>();
+  const [devices, listDevices] = useState<Access[]>([]);
   const [settings, configure] = useState(location.hash === "#configuracion");
   useEffect(() => {
     const sync = () => configure(location.hash === "#configuracion");
@@ -688,31 +1063,100 @@ function App() {
   }
 
   const [stage, showStage] = useState(false);
-  const [state, set] = useState<State>(),
+  const [snapshot, set] = useState<Omit<State, "proposals" | "receipt">>(),
     [auth, ask] = useState(false),
     [error, warn] = useState(""),
     [draft, edit] = useState<string>();
+  const state = snapshot && {
+    ...snapshot,
+    proposals,
+    receipt,
+    history: entries,
+    access,
+    devices,
+    readOnly:
+      snapshot.readOnly ||
+      (snapshot.live && (snapshot.hostOnly || !access)) ||
+      access?.role === "viewer" ||
+      access?.role === "musician",
+  };
+  const canConfigure =
+    state &&
+    (!state.readOnly || (!snapshot?.readOnly && access?.role === "musician"));
   useEffect(() => {
+    if (personal) return openPersonal(set, warn);
+    let heartbeat: number;
     function connect() {
-      socket = new WebSocket(
-        (location.protocol === "https:" ? "wss://" : "ws://") +
-          location.host +
-          "/ws",
-      );
-      let seen = Date.now();
-      const heartbeat = window.setInterval(() => {
+      socket = address
+        ? new MobileSocket(address)
+        : new WebSocket(
+            (location.protocol === "https:" ? "wss://" : "ws://") +
+              location.host +
+              "/ws",
+          );
+      let seen = Date.now(),
+        waiting = false;
+      heartbeat = window.setInterval(() => {
         if (Date.now() - seen > 12000) {
           socket.close();
           set(undefined);
-        } else send("ping");
+        } else send(waiting ? "state" : "ping");
       }, 4000);
       socket.onopen = () => send("state");
-      socket.onmessage = (e) => {
+      socket.onmessage = (e: { data: string }) => {
         seen = Date.now();
         const m = JSON.parse(e.data);
         if (m.v !== 1) return;
+        if (m.type === "liveLocked") {
+          waiting = true;
+          setLocked(true);
+          ask(false);
+          warn("");
+          return;
+        }
+        if (waiting && ["state", "auth", "access"].includes(m.type)) {
+          waiting = false;
+          setLocked(false);
+        }
+        if (m.type === "invited") {
+          warn("");
+          acknowledge((n) => n + 1);
+        }
+        if (address && m.type === "invitation" && typeof m.id === "string") {
+          offer((prev) =>
+            prev.includes(m.id) ? prev : [...prev, m.id].slice(-32),
+          );
+        }
+        if (m.type === "inbox") listProposals(m.proposals);
+        if (m.type === "proposalResult") {
+          warn("");
+          report(m.status);
+        }
+        if (m.type === "access") {
+          offer([]);
+          listProposals([]);
+          report("");
+          showEntries(undefined);
+          identify(m);
+          listDevices([]);
+          set(undefined);
+          ask(false);
+          warn("");
+          edit(undefined);
+          taps = [];
+        }
+        if (m.type === "history") showEntries(m.entries);
+        if (m.type === "devices") listDevices(m.devices);
         if (m.type === "auth") ask(true);
         if (m.type === "state") {
+          if (address)
+            offer((prev) =>
+              prev.filter((id) => m.sets?.some((s: EventList) => s.id === id)),
+            );
+          if (m.live && m.hostOnly) {
+            edit(undefined);
+            taps = [];
+          }
           set(m);
           ask(false);
           warn("");
@@ -723,12 +1167,22 @@ function App() {
       };
       socket.onclose = () => {
         clearInterval(heartbeat);
+        setLocked(false);
+        identify(undefined);
+        showEntries(undefined);
+        listDevices([]);
 
         set(undefined);
         ask(false);
         edit(undefined);
         taps = [];
-        setTimeout(connect, 1500);
+        listProposals([]);
+        if (mobile)
+          switchMode(
+            "",
+            "Se cerró la conexión. Revisá la red, la dirección HTTPS y la confianza del certificado.",
+          );
+        else setTimeout(connect, 1500);
       };
     }
     connect();
@@ -738,6 +1192,12 @@ function App() {
     };
     wake();
     document.addEventListener("visibilitychange", wake);
+    return () => {
+      document.removeEventListener("visibilitychange", wake);
+      clearInterval(heartbeat);
+      socket.onclose = () => {};
+      socket.close();
+    };
   }, []);
   useEffect(() => {
     if (
@@ -761,6 +1221,7 @@ function App() {
       )
         return;
       const key = e.key.toLowerCase();
+      if (state.readOnly && key !== "e" && key !== "escape") return;
       if (
         ![
           " ",
@@ -804,12 +1265,26 @@ function App() {
     send("meter", { meter, dotted });
   return (
     <>
-      {settings && state && (
-        <SettingsScreen state={state} back={closeSettings} error={error} />
+      {settings && state && canConfigure && (
+        <SettingsScreen
+          invitations={invitations}
+          dismissInvite={dismissInvite}
+          sent={sent}
+          state={state}
+          back={closeSettings}
+          error={error}
+        />
       )}
-      <main hidden={settings && !!state} className={stage ? "stage" : ""}>
+      <main
+        hidden={settings && !!canConfigure}
+        className={stage ? "stage" : ""}
+      >
         <header>
-          <img className="logo" src="/logo.svg" alt="ClickLive" />
+          <img
+            className="logo"
+            src={mobile ? "./logo.svg" : "/logo.svg"}
+            alt="ClickLive"
+          />
           {state && (
             <button
               className="mode"
@@ -823,14 +1298,38 @@ function App() {
             </button>
           )}
           <small className={state ? "ok" : ""}>
-            ● {state ? es.online : auth ? "PIN" : es.offline}
+            ●{" "}
+            {locked
+              ? "En vivo"
+              : state?.live
+                ? state.readOnly
+                  ? "En vivo · Solo lectura"
+                  : "En vivo"
+                : state
+                  ? state.readOnly
+                    ? "Solo lectura"
+                    : es.online
+                  : access
+                    ? roles[access.role]
+                    : auth
+                      ? "PIN"
+                      : es.offline}
           </small>
-          {state && !stage && (
+          {canConfigure && !stage && (
             <button
               className="gear"
               aria-label={es.settings}
               onClick={openSettings}
             >
+              {((!state?.live && invitations.length > 0) ||
+                proposals.length > 0 ||
+                devices.some((d) => d.role === "pending")) && (
+                <sup>
+                  {(state?.live ? 0 : invitations.length) +
+                    proposals.length +
+                    devices.filter((d) => d.role === "pending").length}
+                </sup>
+              )}
               <svg
                 width="23"
                 height="23"
@@ -847,7 +1346,27 @@ function App() {
             </button>
           )}
         </header>
+        {address && !stage && (
+          <button onClick={() => switchMode("")}>Volver a Personal</button>
+        )}
         {error && <p role="alert">{error}</p>}
+        {locked && (
+          <p role="status">
+            Sesión en vivo. El control se conectará al finalizar.
+          </p>
+        )}
+        {!state && access && (
+          <div className="block">
+            <h2>
+              {access.role === "blocked"
+                ? "Acceso bloqueado"
+                : "Esperando autorización"}
+            </h2>
+            <p>
+              Código del dispositivo · <strong>{access.id.slice(0, 10)}</strong>
+            </p>
+          </div>
+        )}
         {auth && (
           <form
             onSubmit={(e) => {
@@ -879,7 +1398,7 @@ function App() {
             </h2>
             <input
               className="tempo"
-              readOnly={stage}
+              readOnly={stage || state.readOnly}
               aria-label="BPM"
               inputMode="numeric"
               value={draft ?? s.bpm}
@@ -900,15 +1419,17 @@ function App() {
                   ? "BPM · Corchea"
                   : "BPM · Negra"}
             </div>
-            <section>
-              {[-5, -1, 1, 5].map((value) => (
-                <button key={value} onClick={() => send("step", { value })}>
-                  {value > 0 ? "+" : ""}
-                  {value}
-                </button>
-              ))}
-            </section>
-            {stage ? (
+            {!state.readOnly && (
+              <section>
+                {[-5, -1, 1, 5].map((value) => (
+                  <button key={value} onClick={() => send("step", { value })}>
+                    {value > 0 ? "+" : ""}
+                    {value}
+                  </button>
+                ))}
+              </section>
+            )}
+            {stage || state.readOnly ? (
               <div className="signature">
                 {s.meter} · {state.playing ? "En reproducción" : "En pausa"}
               </div>
@@ -957,25 +1478,66 @@ function App() {
                 ),
               )}
             </div>
-            {!state.ready && <p>{es.audio}</p>}
-            <section className="transport">
-              <button onClick={tap}>{es.tap}</button>
-              <button
-                disabled={!state.ready}
-                className={state.playing ? "stop" : "start"}
-                onClick={() => send(state.playing ? "stop" : "start")}
-              >
-                {state.playing ? es.stop : es.start}
-              </button>
-            </section>
-            <Navigation state={state} />
-            {!stage && <Library state={state} current={s} />}
+            {!state.ready &&
+              (personal ? (
+                <button onClick={() => mobileSend("output")}>
+                  Elegir salida de audio
+                </button>
+              ) : (
+                <p>{es.audio}</p>
+              ))}
+            {!state.readOnly && (
+              <>
+                <section className="transport">
+                  <button onClick={tap}>{es.tap}</button>
+                  <button
+                    disabled={!state.ready}
+                    className={state.playing ? "stop" : "start"}
+                    onClick={() => send(state.playing ? "stop" : "start")}
+                  >
+                    {state.playing ? es.stop : es.start}
+                  </button>
+                </section>
+                <Navigation state={state} />
+                {!stage && (
+                  <Library
+                    key={JSON.stringify(access)}
+                    state={state}
+                    current={s}
+                  />
+                )}
+              </>
+            )}
+            {state.readOnly && !stage && (
+              <ol id="songs" className="spectator">
+                {queue(state).map((song) => (
+                  <li
+                    key={song.id}
+                    aria-current={song.id === s.id ? "true" : undefined}
+                  >
+                    {song.name} · {song.bpm} BPM · {song.meter}
+                  </li>
+                ))}
+              </ol>
+            )}
           </>
         )}
       </main>
     </>
   );
 }
-createRoot(document.getElementById("root")!).render(<App />);
-if (isSecureContext && "serviceWorker" in navigator)
+const root = createRoot(document.getElementById("root")!);
+function switchMode(origin: string, message = "") {
+  address = origin;
+  personal = !origin;
+  notice = message;
+  token = browserToken();
+  taps = [];
+  es.online = personal ? "Personal" : "Conectado";
+  es.offline = personal ? "Personal" : "Conectando…";
+  history.replaceState(null, "", "#configuracion");
+  root.render(<App key={origin} />);
+}
+root.render(<App />);
+if (!personal && isSecureContext && "serviceWorker" in navigator)
   navigator.serviceWorker.register("/sw.js");

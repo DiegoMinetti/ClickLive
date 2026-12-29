@@ -16,6 +16,14 @@ static class Checks
             {
                 MainWindow.CheckLayout();
                 AudioChecks.Run();
+                HistoryChecks.Run();
+                var wifi = new Server.NetworkChoice("wifi|192.168.1.2", "Wi-Fi", System.Net.IPAddress.Parse("192.168.1.2"));
+                var alias = new Server.NetworkChoice("wifi|10.0.0.2", "Wi-Fi", System.Net.IPAddress.Parse("10.0.0.2"));
+                var lan = new Server.NetworkChoice("lan|10.0.0.2", "Ethernet", alias.Address);
+                Check(Server.Resolve(null, [wifi, alias]) == wifi.Address);
+                Check(Server.Resolve("", [])!.Equals(System.Net.IPAddress.Loopback));
+                Check(Server.Resolve(alias.Id, [wifi, alias]) == alias.Address);
+                Check(Server.Resolve(alias.Id, [wifi, lan]) == null);
                 var meters = JsonSerializer.Deserialize<Dictionary<string, int>>(File.ReadAllText("shared/test-fixtures/meters.json"))!;
                 foreach (var (m, count) in meters)
                 {
@@ -87,7 +95,7 @@ static class Checks
                 Check(restored.Apply(new("deleteSet", id: firstID)) && restored.songs.Count == 2);
                 Check(restored.Apply(new("delete", id: old.id)) && restored.sets[0].ids.Count == 1);
                 Server? server = null;
-                server = new(cfg, d, c =>
+                server = new(cfg, d, (c, _) =>
                 {
                     if (!cfg.state.Apply(c)) return false;
                     server!.Publish(cfg.state); return true;
@@ -99,9 +107,59 @@ static class Checks
                 Check(Server.PortUnavailable(new System.Net.Sockets.SocketException(10013)));
                 var bound = new Uri(await server.Start(true));
                 Check(bound.Port != cfg.port && bound.IsLoopback);
+                Check(server.SetLive(true) && cfg.state.hostOnly);
+                using var locked = Process.Start("node", $"web/check.mjs {bound.Port} live")!;
+                await locked.WaitForExitAsync();
+                Check(locked.ExitCode == 0 && server.SetLive(false));
+                File.Delete(Settings.FileName + ".before-live.json");
+                cfg.state.readOnly = true;
+                using var viewer = Process.Start("node", $"web/check.mjs {bound.Port} viewer")!;
+                await viewer.WaitForExitAsync();
+                Check(viewer.ExitCode == 0);
+                cfg.state.readOnly = false;
                 using var p = Process.Start("node", $"web/check.mjs {bound.Port}")!;
                 await p.WaitForExitAsync();
-                result = p.ExitCode;
+                Check(p.ExitCode == 0);
+                Check(!Settings.ValidHost("bad.name.local") && Settings.ValidHost("clicklive-2.local"));
+                var folder = Directory.CreateTempSubdirectory();
+                try
+                {
+                    Settings.FileName = Path.Combine(folder.FullName, "settings.json");
+                    var secure = Settings.Load();
+                    secure.port = 0;
+                    using var previous = LocalTLS.Issue(folder.FullName, "old.local", System.Net.IPAddress.Parse("10.0.0.1"), out var root);
+                    Server? tls = null;
+                    tls = new Server(secure, d, (c, author) =>
+                    {
+                        if (!(c.EditsLibrary ? secure.EditLibrary(c, author) : secure.state.Apply(c))) return false;
+                        tls!.Publish(secure.state);
+                        return true;
+                    });
+                    var endpoint = new Uri(await tls.Start(true));
+                    Check(endpoint.Scheme == "https" && root.SequenceEqual(tls.PublicRoot!));
+                    var file = Path.Combine(folder.FullName, "root.cer");
+                    File.WriteAllBytes(file, root);
+                    using var child = Process.Start(new ProcessStartInfo("node") {
+                        UseShellExecute = false, ArgumentList = { "web/check-tls.mjs", endpoint.Port.ToString(), file }
+                    })!;
+                    await child.WaitForExitAsync();
+                    Check(child.ExitCode == 0);
+                    secure.managed = true;
+                    secure.roles[RemoteDevice.Identity(new string('a', 64))!] = new Grant("admin");
+                    Check(tls.SetLive(true, true));
+                    using var exclusive = Process.Start(new ProcessStartInfo("node") {
+                        UseShellExecute = false, ArgumentList = { "web/check-roles.mjs", endpoint.Port.ToString(), file, "exclusive" }
+                    })!;
+                    await exclusive.WaitForExitAsync();
+                    Check(exclusive.ExitCode == 0 && tls.SetLive(false));
+                    using var roles = Process.Start(new ProcessStartInfo("node") {
+                        UseShellExecute = false, ArgumentList = { "web/check-roles.mjs", endpoint.Port.ToString(), file }
+                    })!;
+                    await roles.WaitForExitAsync();
+                    Check(roles.ExitCode == 0 && Settings.Load().roles.Values.Any(g => g.role == "blocked"));
+                    result = 0;
+                }
+                finally { folder.Delete(true); }
             }
             catch (Exception e) { File.WriteAllText("checks-error.txt", e.ToString()); }
             finally { d.InvokeShutdown(); }

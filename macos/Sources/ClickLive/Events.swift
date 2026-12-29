@@ -13,8 +13,8 @@ struct Events: View {
         Text("Todas las canciones").tag("")
         ForEach(h.state.sets ?? []) { list in Text(list.name).tag(list.id) }
       }.labelsHidden().controlSize(.large)
-      if let event = h.state.event { Button("Editar") { draft = event } }
-      Button("+ Repertorio") { draft = Setlist(id: "", name: "", ids: []) }
+      if !h.state.protectedLibrary, let event = h.state.event { Button("Editar") { draft = event } }
+      Button("+ Repertorio") { draft = Setlist(id: "", name: "", ids: []) }.disabled(h.state.protectedLibrary)
     }.sheet(item: $draft) { item in EventEditor(h: h, list: item) }
   }
 }
@@ -55,7 +55,7 @@ struct EventEditor: View {
         }.buttonStyle(.plain)
       }.frame(height: 280)
       HStack {
-        if !list.id.isEmpty {
+        if !h.state.protectedLibrary && !list.id.isEmpty {
           Button("Eliminar repertorio", role: .destructive) { confirm = true }
             .alert(
               "¿Eliminar este repertorio? Se conservarán las canciones.", isPresented: $confirm
@@ -73,7 +73,7 @@ struct EventEditor: View {
           h.perform(Command(type: "saveSet", ids: list.ids, id: list.id, name: list.name))
           dismiss()
         }.keyboardShortcut(.defaultAction).disabled(
-          list.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+          h.state.protectedLibrary || list.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || list.name.utf8.count > 160)
       }
     }.padding(24).frame(width: 510)

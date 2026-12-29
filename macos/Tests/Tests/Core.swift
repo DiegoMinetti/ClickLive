@@ -1,8 +1,19 @@
+import Security
 import XCTest
 
 @testable import ClickLive
 
 final class Core: XCTestCase {
+  func testNetworkSelection() {
+    let wifi = NetworkChoice(name: "en0", ip: "192.168.1.2")
+    let alias = NetworkChoice(name: "en0", ip: "10.0.0.2")
+    let lan = NetworkChoice(name: "en1", ip: alias.ip)
+    XCTAssertEqual(NetworkChoice.resolve(nil, in: [wifi, alias]), wifi.ip)
+    XCTAssertEqual(NetworkChoice.resolve(nil, in: []), "127.0.0.1")
+    XCTAssertEqual(NetworkChoice.resolve(alias.id, in: [wifi, alias]), alias.ip)
+    XCTAssertNil(NetworkChoice.resolve(alias.id, in: [wifi, lan]))
+  }
+
   func testOffline() throws {
     let root = URL(filePath: #filePath).deletingLastPathComponent().appending(
       path: "../../../shared/test-fixtures/meters.json")
@@ -65,6 +76,23 @@ extension Core {
     h.serve(ip: "127.0.0.1", root: web.appending(path: "dist").path)
     for _ in 0..<100 where h.address.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
     XCTAssertFalse(h.address.isEmpty)
+    XCTAssertTrue(h.setLive(true))
+    let locked = Process()
+    locked.executableURL = URL(filePath: "/usr/bin/env")
+    locked.arguments = ["node", web.appending(path: "check.mjs").path, "18438", "live"]
+    try locked.run()
+    while locked.isRunning { try await Task.sleep(for: .milliseconds(100)) }
+    XCTAssertEqual(locked.terminationStatus, 0)
+    XCTAssertTrue(h.setLive(false))
+    try? FileManager.default.removeItem(at: h.storage.appendingPathExtension("before-live.json"))
+    h.config.state.readOnly = true
+    let viewer = Process()
+    viewer.executableURL = URL(filePath: "/usr/bin/env")
+    viewer.arguments = ["node", web.appending(path: "check.mjs").path, "18438", "viewer"]
+    try viewer.run()
+    while viewer.isRunning { try await Task.sleep(for: .milliseconds(100)) }
+    XCTAssertEqual(viewer.terminationStatus, 0)
+    h.config.state.readOnly = false
     let p = Process()
     p.executableURL = URL(filePath: "/usr/bin/env")
     p.arguments = ["node", web.appending(path: "check.mjs").path]
@@ -207,5 +235,119 @@ extension Core {
     XCTAssertEqual(restored.queue.count, 3)
     try restored.apply(Command(type: "delete", id: ids[0]))
     XCTAssertEqual(restored.sets?.first?.ids, [])
+  }
+}
+
+extension Core {
+  @MainActor func testAutomaticHTTPS() async throws {
+    let folder = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: folder) }
+    XCTAssertFalse(Settings.validHost("bad.name.local"))
+    XCTAssertFalse(Settings.validHost("-test.local"))
+    XCTAssertTrue(Settings.validHost("clicklive-2.local"))
+    let previous = try LocalTLS(directory: folder, host: "old.local", ip: "10.0.0.1")
+    let permissions = try FileManager.default.attributesOfItem(atPath: folder.appending(path: "local-ca.json").path)
+    XCTAssertEqual(permissions[.posixPermissions] as? Int, 0o600)
+    let root = try XCTUnwrap(SecCertificateCreateWithData(nil, previous.root as CFData))
+    let leaf = try XCTUnwrap(SecCertificateCreateWithData(nil, previous.leaf as CFData))
+    for host in ["old.local", "10.0.0.1", "other.local"] {
+      let policy = SecPolicyCreateSSL(true, host as CFString)
+      var trust: SecTrust?
+      XCTAssertEqual(SecTrustCreateWithCertificates(leaf, policy, &trust), errSecSuccess)
+      let chain = try XCTUnwrap(trust)
+      SecTrustSetAnchorCertificates(chain, [root] as CFArray)
+      SecTrustSetNetworkFetchAllowed(chain, false)
+      XCTAssertEqual(SecTrustEvaluateWithError(chain, nil), host != "other.local")
+    }
+    let h = LiveHost()
+    h.storage = folder.appending(path: "settings.json")
+    h.config = try Settings.load(h.storage)
+    h.config.port = 18439
+    let web = URL(filePath: #filePath).deletingLastPathComponent().appending(path: "../../../web").standardizedFileURL
+    h.serve(ip: "127.0.0.1", root: web.appending(path: "dist").path)
+    for _ in 0..<100 where h.address.isEmpty { try await Task.sleep(for: .milliseconds(50)) }
+    XCTAssertEqual(h.address, "https://127.0.0.1:18439")
+    XCTAssertEqual(h.publicRoot, previous.root)
+    let file = folder.appending(path: "root.cer")
+    try previous.root.write(to: file)
+    let p = Process()
+    p.executableURL = URL(filePath: "/usr/bin/env")
+    p.arguments = ["node", web.appending(path: "check-tls.mjs").path, "18439", file.path]
+    try p.run()
+    while p.isRunning { try await Task.sleep(for: .milliseconds(100)) }
+    XCTAssertEqual(p.terminationStatus, 0)
+    h.config.managed = true
+    let admin = try XCTUnwrap(RemoteDevice.identity(String(repeating: "a", count: 64)))
+    h.config.roles = [admin: Grant(role: "admin")]
+    XCTAssertTrue(h.setLive(true, hostOnly: true))
+    let exclusive = Process()
+    exclusive.executableURL = URL(filePath: "/usr/bin/env")
+    exclusive.arguments = ["node", web.appending(path: "check-roles.mjs").path, "18439", file.path, "exclusive"]
+    try exclusive.run()
+    while exclusive.isRunning { try await Task.sleep(for: .milliseconds(100)) }
+    XCTAssertEqual(exclusive.terminationStatus, 0)
+    XCTAssertTrue(h.setLive(false))
+    let roles = Process()
+    roles.executableURL = URL(filePath: "/usr/bin/env")
+    roles.arguments = ["node", web.appending(path: "check-roles.mjs").path, "18439", file.path]
+    try roles.run()
+    while roles.isRunning { try await Task.sleep(for: .milliseconds(100)) }
+    XCTAssertEqual(roles.terminationStatus, 0)
+    XCTAssertTrue(try Settings.load(h.storage).roles?.values.contains(where: { $0.role == "blocked" }) == true)
+    try await h.server?.asyncShutdown()
+  }
+}
+
+extension Core {
+  func testHistoryPersistenceAndPlayback() throws {
+    var settings = Settings()
+    let location = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: location) }
+    for i in 0..<52 {
+      try settings.editLibrary(Command(type: "save", id: "", name: "Tema \(i)"), "Computadora")
+    }
+    XCTAssertEqual(settings.history?.count, 50)
+    let song = settings.state.songs[1]
+    try settings.editLibrary(Command(type: "delete", id: song.id), "Computadora")
+    try settings.save(to: location)
+    var loaded = try Settings.load(location)
+    let restore = Command(type: "undo", id: try XCTUnwrap(loaded.history?.first?.row.id))
+    loaded.state.playing = true
+    XCTAssertThrowsError(try loaded.editLibrary(restore, "Computadora"))
+    XCTAssertEqual(loaded.state.songs.count, 51)
+    loaded.state.playing = false
+    try loaded.editLibrary(restore, "Computadora")
+    XCTAssertEqual(loaded.state.songs[1], song)
+    XCTAssertThrowsError(try loaded.editLibrary(restore, "Computadora"))
+  }
+}
+
+extension Core {
+  @MainActor func testLiveProtection() throws {
+    let h = LiveHost()
+    let dir = URL.temporaryDirectory.appending(path: UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: dir) }
+    h.storage = dir.appending(path: "settings.json")
+    h.config.managed = true
+    h.perform(Command(type: "save", id: "", name: "Tema"))
+    let current = h.state.current
+    h.perform(Command(type: "saveSet", ids: [current.id], id: "", name: "Evento"))
+    h.config.state.playing = true
+    h.config.state.beat = 3
+    XCTAssertTrue(h.setLive(true, hostOnly: true))
+    XCTAssertTrue(h.state.hostOnly == true && h.state.playing && h.state.beat == 3)
+    let data = try Data(contentsOf: h.storage.appendingPathExtension("before-live.json"))
+    XCTAssertEqual(try JSONDecoder().decode(SongArchive.self, from: data), h.state.archive)
+    h.perform(Command(type: "delete", id: current.id))
+    XCTAssertEqual(h.state.songs, [current])
+    XCTAssertFalse(h.setLive(true))
+    try h.config.save(to: h.storage)
+    XCTAssertFalse(try Settings.load(h.storage).state.protectedLibrary)
+    XCTAssertTrue(h.setLive(false))
+    XCTAssertTrue(h.state.playing && h.state.current == current)
+    h.storage = h.storage.appending(path: "invalid")
+    XCTAssertFalse(h.setLive(true))
+    XCTAssertFalse(h.state.protectedLibrary)
+    XCTAssertTrue(h.state.playing)
   }
 }

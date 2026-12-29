@@ -21,6 +21,39 @@ async function connect(negative = false) {
   assert.equal(state.type, "state");
   return { ws, send, read, state };
 }
+if (process.argv[3] === "live") {
+  const ws = new WebSocket(url.replace("http", "ws") + "/ws", { origin: url });
+  await once(ws, "open");
+  for (const type of ["state", "auth", "stop", "live"]) {
+    ws.send(JSON.stringify({ v: 1, type, value: 0, pin: "1234" }));
+    assert.equal(JSON.parse((await once(ws, "message"))[0]).type, "liveLocked");
+  }
+  ws.close();
+  await once(ws, "close");
+  process.exit(0);
+}
+if (process.argv[3] === "viewer") {
+  const { ws, send, read, state } = await connect();
+  assert.equal(state.readOnly, true);
+  for (const [type, data] of [
+    ["bpm", { value: 137 }],
+    ["start"],
+    ["stop"],
+    ["save", { id: "", name: "Test" }],
+    ["chooseSet", { id: "" }],
+    ["reorder"],
+    ["delete"],
+    ["import"],
+  ]) {
+    send(type, data);
+    assert.equal((await read()).message, "Solo lectura");
+  }
+  send("state");
+  assert.deepEqual(await read(), state);
+  ws.close();
+  await once(ws, "close");
+  process.exit(0);
+}
 const all = await Promise.all(
   Array.from({ length: 10 }, (_, i) => connect(i === 0)),
 );
