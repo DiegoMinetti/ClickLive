@@ -12,13 +12,26 @@ using System.Threading.Channels;
 using System.Security.Cryptography.X509Certificates;
 using System.IO;
 
-class Server(Settings config, Dispatcher dispatcher, Func<Cmd, bool> apply)
+partial class Server(Settings config, Dispatcher dispatcher, Func<Cmd, string, bool> apply)
 {
     readonly Dictionary<WebSocket, Channel<byte[]>> sessions = [];
     readonly Dictionary<string, List<DateTime>> failures = [];
     public int Count => sessions.Count;
+    public event Action? LiveChanged;
+    public bool SetLive(bool enabled, bool hostOnly = false)
+    {
+        if (!config.SetLive(enabled, hostOnly)) return false;
+        Publish(config.state);
+        LiveChanged?.Invoke();
+        return true;
+    }
     public void Revoke()
     {
+        Proposals.Clear();
+        InboxChanged?.Invoke();
+        foreach (var ws in peers.Keys) if (!sessions.ContainsKey(ws)) ws.Abort();
+        peers.Clear();
+        DevicesChanged?.Invoke();
         foreach (var ws in sessions.Keys) ws.Abort();
         sessions.Clear();
     }
@@ -32,21 +45,34 @@ class Server(Settings config, Dispatcher dispatcher, Func<Cmd, bool> apply)
         var b = ip.GetAddressBytes();
         return b.Length == 4 && (b[0] == 10 || b[0] == 192 && b[1] == 168 || b[0] == 172 && b[1] is >= 16 and <= 31);
     }
-    static IPAddress LocalAddress()
+    internal record NetworkChoice(string Id, string Label, IPAddress Address, int Index = 0);
+    public int InterfaceIndex { get; private set; }
+    public byte[]? PublicRoot { get; private set; }
+    internal static IPAddress? Resolve(string? selection, List<NetworkChoice> choices) =>
+        string.IsNullOrEmpty(selection) ? choices.FirstOrDefault()?.Address ?? IPAddress.Loopback
+            : choices.Find(c => c.Id == selection)?.Address;
+
+    internal static List<NetworkChoice> Networks()
     {
         // Prefer a LAN with an IPv4 gateway over disconnected and host-only adapters.
         return NetworkInterface.GetAllNetworkInterfaces()
             .Where(n => n.OperationalStatus == OperationalStatus.Up && n.NetworkInterfaceType != NetworkInterfaceType.Loopback)
-            .Select(n => n.GetIPProperties())
-            .OrderByDescending(p => p.GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork))
-            .SelectMany(p => p.UnicastAddresses).Select(a => a.Address)
-            .FirstOrDefault(Private) ?? IPAddress.Loopback;
+            .Select(n => (Adapter: n, Properties: n.GetIPProperties()))
+            .OrderByDescending(p => p.Properties.GatewayAddresses.Any(g => g.Address.AddressFamily == AddressFamily.InterNetwork))
+            .SelectMany(p => p.Properties.UnicastAddresses.Where(a => Private(a.Address))
+                .Select(a => new NetworkChoice($"{p.Adapter.Id}|{a.Address}", $"{p.Adapter.Name} · {a.Address}", a.Address, p.Properties.GetIPv4Properties().Index)))
+            .ToList();
     }
     internal static bool PortUnavailable(Exception ex) =>
         ex.GetBaseException() is SocketException { SocketErrorCode: SocketError.AccessDenied or SocketError.AddressAlreadyInUse };
     public async Task<string> Start(bool test = false)
     {
-        var ip = test ? IPAddress.Loopback : LocalAddress();
+        if (config.Mode() is not ("auto" or "pem" or "http") || !Settings.ValidHost(config.localName))
+            throw new InvalidDataException("Revisá el modo y el nombre local.");
+        var choices = test ? new List<NetworkChoice>() : Networks();
+        InterfaceIndex = choices.FirstOrDefault(c => string.IsNullOrEmpty(config.network) || c.Id == config.network)?.Index ?? 0;
+        var ip = test ? IPAddress.Loopback : Resolve(config.network, choices)
+            ?? throw new InvalidOperationException("Red no disponible. Elegí otra en Configuración.");
         try { return await Listen(ip, config.port); }
         catch (Exception ex) when (PortUnavailable(ex))
         {
@@ -56,24 +82,38 @@ class Server(Settings config, Dispatcher dispatcher, Func<Cmd, bool> apply)
     }
     async Task<string> Listen(IPAddress ip, int port)
     {
-        var tls = config.cert != "" || config.key != "";
+        var mode = config.Mode();
+        var host = config.localName;
+        var scheme = mode == "http" ? "http" : "https";
+        string named = "";
         string url = "";
         var b = WebApplication.CreateBuilder(new WebApplicationOptions { WebRootPath = Path.Combine(AppContext.BaseDirectory, "web"), Args = [] });
         b.Logging.ClearProviders();
         b.WebHost.ConfigureKestrel(o => o.Listen(ip, port, l =>
         {
-            if (tls)
+            if (mode == "auto")
+            {
+                var leaf = LocalTLS.Issue(Path.GetDirectoryName(Settings.FileName)!, host, ip, out var root);
+                PublicRoot = root;
+                l.UseHttps(leaf);
+            }
+            else if (mode == "pem")
             {
                 using var cert = X509Certificate2.CreateFromPemFile(config.cert, config.key);
                 l.UseHttps(X509CertificateLoader.LoadPkcs12(cert.Export(X509ContentType.Pfx), null));
             }
         }));
         var app = b.Build();
-        app.UseDefaultFiles(); app.UseStaticFiles();
+        var types = new Microsoft.AspNetCore.StaticFiles.FileExtensionContentTypeProvider();
+        types.Mappings[".webmanifest"] = "application/manifest+json";
+        app.UseDefaultFiles();
+        app.UseStaticFiles(new StaticFileOptions { ContentTypeProvider = types });
         app.UseWebSockets();
         app.Map("/ws", async (HttpContext ctx) =>
         {
-            if (!ctx.WebSockets.IsWebSocketRequest || ctx.Request.Headers.Origin != url) { ctx.Response.StatusCode = 403; return; }
+            var origin = ctx.Request.Headers.Origin.ToString();
+            if (!ctx.WebSockets.IsWebSocketRequest || (origin != url && origin != named)
+                || origin != $"{scheme}://{ctx.Request.Host.Value?.ToLowerInvariant()}") { ctx.Response.StatusCode = 403; return; }
             using var ws = await ctx.WebSockets.AcceptWebSocketAsync();
             var ipKey = ctx.Connection.RemoteIpAddress?.ToString() ?? "";
             var q = Channel.CreateBounded<byte[]>(32);
@@ -110,6 +150,8 @@ class Server(Settings config, Dispatcher dispatcher, Func<Cmd, bool> apply)
                         if (c.type == "ping") { Reply(new { v = 1, type = "pong" }); return; }
                         if (!sessions.ContainsKey(ws))
                         {
+                            if (peers.ContainsKey(ws)) { Reject(); return; }
+                            if (config.state.live && !config.managed) { Reply(new { v = 1, type = "liveLocked" }); return; }
                             if (config.pin != "")
                             {
                                 if (c.type != "auth") { Reply(new { v = 1, type = "auth" }); return; }
@@ -118,24 +160,64 @@ class Server(Settings config, Dispatcher dispatcher, Func<Cmd, bool> apply)
                                 if (times.Count >= 5 || c.pin != config.pin) { if (times.Count < 5) times.Add(DateTime.UtcNow); Reject(); return; }
                             }
                             else if (c.type != "state") { Reject(); return; }
+                            if (config.managed)
+                            {
+                                if (scheme != "https" || RemoteDevice.Identity(c.token) is not string identity)
+                                { Reply(new { v = 1, type = "error", message = "Usá HTTPS y actualizá el navegador" }); return; }
+                                peers[ws] = (identity, q, c.mobile == true);
+                                RefreshAccess(ws);
+                                NotifyAdmins();
+                                return;
+                            }
                             sessions[ws] = q; Reply(config.state);
                         }
                         else if (c.type == "state") Reply(config.state);
-                        else if (!apply(c)) Reject();
+                        else if (config.state.readOnly) Reply(new { v = 1, type = "error", message = "Solo lectura" });
+                        else if (config.state.live && (c.EditsLibrary || config.state.hostOnly || !config.managed))
+                            Reply(new { v = 1, type = "error", message = "Control protegido en vivo" });
+                        else if (config.managed && (!peers.TryGetValue(ws, out var peer) || !Permissions(peer.id).Permits(c.type))) Reject();
+                        else if (config.managed && c.type == "assign")
+                        {
+                            if (c.id == peers[ws].id || !Assign(c.id, c.role, c.edit ?? true, c.order ?? true, c.canLive == true)) Reject();
+                        }
+                        else if (!config.managed && c.type is "live" or "history" or "undo" or "propose" or "review" or "invite") Reject();
+                        else if (c.type == "invite")
+                        {
+                            if (Invite(c.id, c.ids, peers[ws].id)) Reply(new { v = 1, type = "invited" });
+                            else Reply(new { v = 1, type = "error", message = "Revisá el repertorio y los celulares conectados." });
+                        }
+                        else if (c.type is "propose" or "review")
+                        {
+                            if (!(c.type == "propose" ? Submit(c, peers[ws].id) : Review(c.id, c.value, peers[ws].id)))
+                                Reply(new { v = 1, type = "error", message = "Revisá si hay cambios nuevos, otro envío pendiente, permisos o cambios en la biblioteca." });
+                        }
+                        else if (c.type == "live")
+                        {
+                            if (c.value is not (0 or 1) || !SetLive(c.value == 1))
+                                Reply(new { v = 1, type = "error", message = "No se pudo cambiar el modo En vivo. Revisá el estado y la copia previa." });
+                        }
+                        else if (c.type == "history") Reply(new { v = 1, type = "history", entries = config.history.Select(x => x.row) });
+                        else if (!apply(c, config.managed ? peers[ws].id[..10] : "Control remoto"))
+                        {
+                            if (c.type == "undo") Reply(new { v = 1, type = "error", message = "No se pudo restaurar. Revisá la reproducción y los cambios posteriores." });
+                            else Reject();
+                        }
                     });
                 }
             }
             catch (WebSocketException) { }
             finally
             {
-                await dispatcher.InvokeAsync(() => sessions.Remove(ws));
+                await dispatcher.InvokeAsync(() => { sessions.Remove(ws); if (peers.Remove(ws)) NotifyAdmins(); });
                 q.Writer.Complete(); ws.Abort(); await writer;
             }
         });
         try
         {
             await app.StartAsync();
-            url = new Uri(app.Urls.Single()).GetLeftPart(UriPartial.Authority);
+            var bound = new Uri(app.Urls.Single());
+            url = bound.GetLeftPart(UriPartial.Authority);
+            if (mode != "pem") named = new UriBuilder(bound) { Host = host }.Uri.GetLeftPart(UriPartial.Authority);
         }
         catch
         {

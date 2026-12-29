@@ -9,7 +9,7 @@ struct Song: Codable, Identifiable, Equatable {
       && (!dotted || ["6/8", "9/8", "12/8"].contains(meter))
   }
 }
-struct Setlist: Codable, Identifiable {
+struct Setlist: Codable, Equatable, Identifiable {
   var id: String
   var name: String
   var ids: [String]
@@ -18,7 +18,7 @@ struct Setlist: Codable, Identifiable {
       && name.utf8.count <= 160 && Set(ids).count == ids.count && Set(ids).isSubset(of: library)
   }
 }
-struct SongArchive: Codable {
+struct SongArchive: Codable, Equatable {
   var version = 1
   var songs: [Song]
   var sets: [Setlist]?
@@ -54,9 +54,12 @@ struct Snapshot: Codable {
   }
   var archive: SongArchive { SongArchive(version: 2, songs: songs, sets: sets, active: active) }
   var activeBeats: Int?
+  var readOnly: Bool?
+  var live: Bool?, hostOnly: Bool?
+  var protectedLibrary: Bool { live == true }
   var playing = false, beat = 0, ready = false
   mutating func apply(_ c: Command) throws {
-    guard c.v == 1 else { throw Invalid.command }
+    guard c.v == 1, !(protectedLibrary && c.editsLibrary) else { throw Invalid.command }
     var s = current
     let i = songs.firstIndex { $0.id == c.id }
     switch c.type {
@@ -170,11 +173,12 @@ struct Snapshot: Codable {
         s.id = ""
         s.name = ""
       }
-    case "import":
+    case "import", "review":
       guard !playing, let archive = c.archive, archive.valid else { throw Invalid.command }
       songs = archive.songs
       sets = archive.sets
       active = archive.active
+      if c.type == "review" { return }
       if let match = songs.first(where: { $0.id == s.id }) {
         s = match
       } else {
@@ -192,16 +196,22 @@ enum Invalid: Error { case command, audio }
 struct Command: Codable {
   var v: Int? = 1
   var type: String
+  var mobile: Bool?
+  var token: String?, role: String?, edit: Bool?, order: Bool?, canLive: Bool?
   var ids: [String]?
   var archive: SongArchive?
   var target: String?
   var song: Song?
   var editsLibrary: Bool {
-    ["save", "move", "delete", "reorder", "import", "saveSet", "deleteSet"].contains(type)
+    ["review", "undo", "save", "move", "delete", "reorder", "import", "saveSet", "deleteSet"].contains(type)
   }
   var value: Int?, meter: String?, dotted: Bool?, id: String?, name: String?, pin: String?
 }
 struct Settings: Codable {
+  var history: [Change]?
+  var managed: Bool?, roles: [String: Grant]?
+  var network: String?
+  var remoteMode: String?, localName: String?
   var version = 1, device = "", channel = 0, port = 8080, pin = "", cert = "", key = "",
     state = Snapshot()
   static var file: URL {
@@ -212,6 +222,8 @@ struct Settings: Codable {
       at: url.deletingLastPathComponent(), withIntermediateDirectories: true,
       attributes: [.posixPermissions: 0o700])
     var copy = self
+    copy.state.live = nil
+    copy.state.hostOnly = nil
     copy.state.playing = false
     copy.state.ready = false
     copy.state.activeBeats = nil
@@ -219,7 +231,7 @@ struct Settings: Codable {
     try JSONEncoder().encode(copy).write(to: url, options: .atomic)
   }
   static func load(_ url: URL = file) throws -> Settings {
-    guard FileManager.default.fileExists(atPath: url.path) else { return Settings() }
+    guard FileManager.default.fileExists(atPath: url.path) else { return Settings(remoteMode: "auto") }
     let x = try JSONDecoder().decode(Self.self, from: Data(contentsOf: url))
     guard x.version == 1, x.state.archive.valid, x.state.current.valid,
       x.state.songs.allSatisfy({ $0.valid }),

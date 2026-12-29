@@ -27,9 +27,9 @@ record SongArchive(int version, List<Song> songs, List<Setlist>? sets = null, st
         finally { File.Delete(temp); }
     }
 }
-record Cmd(string type, int? value = null, string? meter = null, bool? dotted = null, string? id = null, string? name = null, string? pin = null, int v = 0, Song? song = null, string? target = null, SongArchive? archive = null, List<string>? ids = null)
+record Cmd(string type, int? value = null, string? meter = null, bool? dotted = null, string? id = null, string? name = null, string? pin = null, int v = 0, Song? song = null, string? target = null, SongArchive? archive = null, List<string>? ids = null, string? token = null, string? role = null, bool? edit = null, bool? order = null, bool? canLive = null, bool? mobile = null)
 {
-    public bool EditsLibrary => type is "import" or "save" or "delete" or "move" or "reorder" or "saveSet" or "deleteSet";
+    public bool EditsLibrary => type is "review" or "undo" or "import" or "save" or "delete" or "move" or "reorder" or "saveSet" or "deleteSet";
 }
 class Snapshot
 {
@@ -50,12 +50,16 @@ class Snapshot
     }
     public int volume { get; set; } = 50;
     public bool playing { get; set; }
+    public bool live { get; set; }
+    public bool hostOnly { get; set; }
+    public bool readOnly { get; set; }
     public bool ready { get; set; }
     public int? activeBeats { get; set; }
     public int beat { get; set; }
     public Snapshot CloneForEdit() { var copy = (Snapshot)MemberwiseClone(); copy.songs = [.. songs]; copy.sets = sets.Select(x => x with { ids = [.. x.ids] }).ToList(); return copy; }
     public bool Apply(Cmd c)
     {
+        if (live && c.EditsLibrary) return false;
         var s = current;
         int i = songs.FindIndex(x => x.id == c.id);
         int n = c.value ?? int.MinValue;
@@ -96,8 +100,9 @@ class Snapshot
                 if (c.song != null && s.id != current.id && (playing || i >= 0)) return true;
                 break;
             case "delete" when i >= 0: songs.RemoveAt(i); foreach (var evList in sets) evList.ids.Remove(c.id!); if (s.id == c.id) s = s with { id = "", name = "" }; break;
-            case "import" when !playing && c.archive?.Valid() == true:
+            case "import" or "review" when !playing && c.archive?.Valid() == true:
                 songs = c.archive.songs; sets = c.archive.sets ?? []; active = c.archive.active;
+                if (c.type == "review") return true;
                 s = songs.Find(x => x.id == s.id) ?? (s with { id = "", name = "" });
                 break;
             case "reorder" when i >= 0:
@@ -112,12 +117,20 @@ class Snapshot
         current = s; if (!playing) activeBeats = null; return true;
     }
 }
-class Settings
+partial class Settings
 {
     public int version { get; set; } = 1;
     public string device { get; set; } = "";
     public int channel { get; set; }
+    public string? remoteMode { get; set; }
+    public string localName { get; set; } = "clicklive.local";
+    public string Mode() => remoteMode ?? (cert == "" && key == "" ? "http" : "pem");
+    public static bool ValidHost(string host) => System.Text.RegularExpressions.Regex.IsMatch(host,
+        @"\A[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.local\z");
+    public string? network { get; set; }
     public int port { get; set; } = 8080;
+    public bool managed { get; set; }
+    public Dictionary<string, Grant> roles { get; set; } = [];
     public string pin { get; set; } = "";
     public string cert { get; set; } = "";
     public string key { get; set; } = "";
@@ -125,10 +138,27 @@ class Settings
     public static string FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "ClickLive", "settings.json");
     public static Settings Load()
     {
-        if (!File.Exists(FileName)) return new();
+        if (!File.Exists(FileName)) return new() { remoteMode = "auto" };
         var s = JsonSerializer.Deserialize<Settings>(File.ReadAllText(FileName))!;
         if (s.version != 1 || !s.state.Archive().Valid() || !s.state.current.Valid() || s.state.volume is < 0 or > 100 || s.state.songs.Any(x => !x.Valid())) throw new InvalidDataException();
+        s.state.live = s.state.hostOnly = false;
         s.state.ready = s.state.playing = false; s.state.beat = 0; s.state.activeBeats = null; return s;
+    }
+    public bool SetLive(bool enabled, bool hostOnly = false)
+    {
+        if (state.live == enabled) return false;
+        if (enabled)
+        {
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(FileName)!);
+                state.Archive().Write(FileName + ".before-live.json");
+            }
+            catch { return false; }
+        }
+        state.live = enabled;
+        state.hostOnly = enabled && (hostOnly || !managed);
+        return true;
     }
     public void Save()
     {

@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="theme-color" content="#101214">
+<title>Actualizar ClickLive</title>
+<style>
+body{font:17px/1.5 system-ui;background:#101214;color:white;max-width:27rem;margin:10vh auto;padding:1.4rem}
+img{max-width:160px}h1{font-size:1.6rem}p{color:#d0d6db}button,a{display:block;width:100%;text-align:center;border:none;border-radius:14px;box-sizing:border-box;padding:14px;margin:12px 0;font:600 17px system-ui;text-decoration:none;background:#24282e;color:white}button{background:#77edc0;color:#101214}button:disabled{opacity:.6}[hidden]{display:none}
+</style>
+</head>
+<body>
+<img src="/logo.svg" alt="ClickLive">
+<h1>Actualizar ClickLive</h1>
+<p id="info" role="status">Se actualizará la aplicación de esta dirección. Tus canciones, repertorios y permisos se conservan.</p>
+<button id="update">Actualizar ahora</button>
+<a href="/?personal">Abrir Personal</a>
+<a href="/?control">Conectar a la computadora</a>
+<script>
+const info=document.getElementById("info"),button=document.getElementById("update");
+const build="clicklive-7-__BUILD__";
+async function current(){
+  if(!navigator.serviceWorker.controller)return false;
+  if(!(await caches.keys()).includes(build))return false;
+  const cache=await caches.open(build);
+  return !!await cache.match("/") && !!await cache.match("/personal-click.js");
+}
+button.onclick=async()=>{
+  button.disabled=true;
+  info.textContent="Buscando la última versión…";
+  try{
+    if(!isSecureContext||!navigator.serviceWorker)throw Error();
+    const reg=await navigator.serviceWorker.register("/sw.js",{updateViaCache:"none"});
+    if(!reg.installing&&!reg.waiting)await reg.update();
+    for(let i=0;i<100;i++){
+      if(reg.waiting)reg.waiting.postMessage("recover");
+      if(!reg.installing&&!reg.waiting&&reg.active?.state==="activated"&&await current()){
+        info.textContent="Actualización completa. Cerrá y volvé a abrir ClickLive desde su icono.";
+        button.hidden=true;
+        return;
+      }
+      await new Promise(resolve=>setTimeout(resolve,200));
+    }
+    info.textContent="Cerrá las demás ventanas de ClickLive y volvé a intentar. No borres los datos del sitio.";
+  }catch{
+    info.textContent="Comprobá que el certificado sea de confianza y que la computadora siga conectada. Después volvé a intentar.";
+  }finally{button.disabled=false;}
+};
+</script>
+</body>
+</html>

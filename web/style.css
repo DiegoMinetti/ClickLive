@@ -600,3 +600,79 @@ main[hidden] {
     padding: 15px;
   }
 }
+
+.spectator {
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+.spectator li {
+  padding: 0.6rem 0;
+}
+.spectator [aria-current] {
+  font-weight: bold;
+  text-decoration: underline;
+}
+
+button[hidden] {
+  display: none;
+}
+.track[data-fixed="true"] {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.gear {
+  position: relative;
+}
+.gear sup {
+  position: absolute;
+  top: -5px;
+  right: -4px;
+  background: var(--mint);
+  color: #101214;
+  font-size: 12px;
+  border-radius: 12px;
+  padding: 2px 6px;
+}
+.preferences .rights label {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.preferences .rights input {
+  width: 20px;
+  height: 20px;
+}
+
+.history summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.history section {
+  margin: 16px 0 10px;
+}
+.history input {
+  width: 100%;
+}
+.history article {
+  border-top: 1px solid #30363b;
+  padding: 14px 0;
+  overflow-wrap: anywhere;
+}
+.history small {
+  display: block;
+  color: #b4bdc6;
+  margin: 8px 0;
+}
+
+.preferences .rights {
+  flex-wrap: wrap;
+}
+.block .share-item {
+  flex-wrap: nowrap;
+  overflow-wrap: anywhere;
+}
+.share-item input {
+  flex: 0 0 24px;
+  width: 24px;
+  min-height: 24px;
+  accent-color: var(--mint);
+}

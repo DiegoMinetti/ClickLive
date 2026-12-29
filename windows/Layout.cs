@@ -68,7 +68,7 @@ partial class MainWindow
         Update(next, index + 1, "▶  Siguiente");
         var s = S.current;
         string unit = s.dotted ? $"Negra con puntillo a {s.bpm / 3.0:0.#}" : s.meter.EndsWith("8") ? "Corchea" : "Negra";
-        signature.Text = (stage ? s.meter + " · " : "") + "BPM · " + unit;
+        signature.Text = (stage && S.live ? "En vivo · " : "") + (stage ? s.meter + " · " : "") + "BPM · " + unit;
         dotted.Visibility = ShowIf(!stage && s.meter is "6/8" or "9/8" or "12/8");
         foreach (Button b in meters.Children)
         {
@@ -77,7 +77,9 @@ partial class MainWindow
             b.Foreground = selected ? Ink : Brushes.WhiteSmoke;
         }
         total.Text = queue.Count.ToString();
-        saveActive.Visibility = ShowIf(S.songs.Any(x => x.id == s.id && x != s));
+        createSong.IsEnabled = createEvent.IsEnabled = !S.live;
+        editEvent.IsEnabled = !S.live && S.active != null;
+        saveActive.Visibility = ShowIf(!S.live && S.songs.Any(x => x.id == s.id && x != s));
         preview.IsEnabled = S.ready && !S.playing;
     }
     void SetStage(bool enabled)
@@ -123,7 +125,7 @@ partial class MainWindow
             if (!item.name.Contains(search.Text, StringComparison.CurrentCultureIgnoreCase)) continue;
             songs.Children.Add(SongRow(item, i, queue.Count));
         }
-        empty.Text = songs.Children.Count > 0 ? "" : search.Text.Length > 0 ? "Sin resultados" : S.active != null ? "Usá Editar para agregar canciones al repertorio." : "Usá Nueva para guardar tu primera canción.";
+        empty.Text = songs.Children.Count > 0 ? "" : search.Text.Length > 0 ? "Sin resultados" : S.live ? "Biblioteca protegida en vivo." : S.active != null ? "Usá Editar para agregar canciones al repertorio." : "Usá Nueva para guardar tu primera canción.";
         empty.IsHitTestVisible = false;
     }
     Border SongRow(Song item, int index, int count)
@@ -137,7 +139,7 @@ partial class MainWindow
         handle.Cursor = Cursors.SizeAll;
         handle.ToolTip = "Arrastrá para cambiar el orden";
         handle.MouseMove += (_, e) => { if (e.LeftButton == MouseButtonState.Pressed) DragDrop.DoDragDrop(handle, new DataObject("ClickLive.Song", item.id), DragDropEffects.Move); };
-        card.AllowDrop = true;
+        card.AllowDrop = !S.live;
         card.DragEnter += (_, _) => card.Background = Grey;
         card.DragLeave += (_, _) => card.Background = background;
         card.Drop += (_, e) =>
@@ -145,7 +147,7 @@ partial class MainWindow
             card.Background = background;
             if (e.Data.GetData("ClickLive.Song") is string id && id != item.id) Apply(new("reorder", id: id, target: item.id));
         };
-        line.Children.Add(handle);
+        if (!S.live) line.Children.Add(handle);
         var menu = new ContextMenu();
         foreach (var delta in new[] { -1, 1 })
         {
@@ -165,7 +167,7 @@ partial class MainWindow
             b.VerticalAlignment = VerticalAlignment.Center;
             b.Height = 27;
             DockPanel.SetDock(b, Dock.Right);
-            line.Children.Add(b);
+            if (!S.live) line.Children.Add(b);
         }
         var load = Compact("", () => Apply(new("select", id: item.id)));
         load.Margin = new Thickness(0); load.Padding = new Thickness(0);

@@ -38,6 +38,7 @@ struct Stage: View {
         Label(h.state.playing ? "En reproducción" : "En pausa", systemImage: "circle.fill")
           .foregroundStyle(h.state.playing ? Color.mint : .secondary)
         Spacer()
+        if h.state.protectedLibrary { Text("En vivo").foregroundStyle(.mint) }
         Button("Salir de escenario") { stage = false }.keyboardShortcut(.escape, modifiers: [])
       }
       if let event = h.state.event { Text(event.name).foregroundStyle(.mint).lineLimit(1) }
@@ -102,13 +103,13 @@ struct ArchiveMenu: View {
         p.allowedContentTypes = [.json]
         p.allowsMultipleSelection = false
         if p.runModal() == .OK, let file = p.url { read(file) }
-      }.disabled(h.state.playing)
-      ForEach(["songs.json", "before-import.json"], id: \.self) { ext in
+      }.disabled(h.state.playing || h.state.protectedLibrary)
+      ForEach(["songs.json", "before-import.json", "before-live.json"], id: \.self) { ext in
         let file = h.storage.appendingPathExtension(ext)
         Button(
-          ext == "songs.json" ? "Restaurar última copia…" : "Restaurar lista previa a importar…"
+          ext == "before-live.json" ? "Restaurar copia previa al vivo…" : ext == "songs.json" ? "Restaurar última copia…" : "Restaurar lista previa a importar…"
         ) { read(file) }
-        .disabled(h.state.playing || !FileManager.default.fileExists(atPath: file.path))
+        .disabled(h.state.playing || h.state.protectedLibrary || !FileManager.default.fileExists(atPath: file.path))
       }
     } label: {
       Image(systemName: "tray.and.arrow.down")

@@ -25,7 +25,7 @@ struct LibraryPanel: View {
           draft = copy
         } label: {
           Label("Nueva", systemImage: "plus")
-        }.buttonStyle(.borderedProminent).tint(.mint)
+        }.buttonStyle(.borderedProminent).tint(.mint).disabled(h.state.protectedLibrary)
       }
       Events(h: h).onChange(of: h.state.active) { search = "" }
       TextField("Buscar canción", text: $search).textFieldStyle(.roundedBorder).controlSize(.large)
@@ -37,7 +37,7 @@ struct LibraryPanel: View {
           search.isEmpty ? "Tu lista está vacía" : "Sin resultados", systemImage: "music.note.list",
           description: Text(
             search.isEmpty
-              ? "Usá Editar para agregar canciones al evento o Nueva para crear una canción."
+              ? h.state.protectedLibrary ? "Biblioteca protegida en vivo." : "Usá Editar para agregar canciones al evento o Nueva para crear una canción."
               : "Probá con otro nombre."))
       } else {
         ScrollView {
@@ -45,9 +45,9 @@ struct LibraryPanel: View {
             ForEach(songs) { song in
               let selected = song.id == current.id
               HStack(spacing: 8) {
-                Image(systemName: "line.3.horizontal").foregroundStyle(.secondary).frame(
+                if !h.state.protectedLibrary { Image(systemName: "line.3.horizontal").foregroundStyle(.secondary).frame(
                   width: 22, height: 32
-                ).contentShape(Rectangle()).draggable(song.id).help("Arrastrar para ordenar")
+                ).contentShape(Rectangle()).draggable(song.id).help("Arrastrar para ordenar") }
                 Button {
                   h.perform(Command(type: "select", id: song.id))
                 } label: {
@@ -67,6 +67,7 @@ struct LibraryPanel: View {
                     }
                   }.contentShape(Rectangle())
                 }.buttonStyle(.plain).help("Cargar y detener el click")
+                if !h.state.protectedLibrary {
                 Button {
                   draft = selected ? current : song
                 } label: {
@@ -80,6 +81,7 @@ struct LibraryPanel: View {
                 } label: {
                   Image(systemName: "ellipsis")
                 }.menuStyle(.borderlessButton).frame(width: 30)
+                }
               }.padding(11).background(
                 selected
                   ? Color(red: 0.08, green: 0.21, blue: 0.18)
@@ -91,7 +93,7 @@ struct LibraryPanel: View {
                   over == song.id ? Color.mint : .clear, lineWidth: 2)
               )
               .dropDestination(for: String.self) { ids, _ in
-                guard let id = ids.first, id != song.id,
+                guard !h.state.protectedLibrary, let id = ids.first, id != song.id,
                   h.state.songs.contains(where: { $0.id == id })
                 else { return false }
                 h.perform(Command(type: "reorder", target: song.id, id: id))
@@ -103,7 +105,7 @@ struct LibraryPanel: View {
           }
         }
       }
-      if let saved = h.state.songs.first(where: { $0.id == current.id }), saved != current {
+      if !h.state.protectedLibrary, let saved = h.state.songs.first(where: { $0.id == current.id }), saved != current {
         Button("Guardar cambios de la canción activa") { draft = current }.tint(.mint)
       }
     }.sheet(item: $draft) { song in SongEditor(h: h, song: song) }
@@ -136,7 +138,7 @@ struct SongEditor: View {
         }
       }.controlSize(.large)
       HStack {
-        if !song.id.isEmpty {
+        if !h.state.protectedLibrary && !song.id.isEmpty {
           Button("Eliminar", role: .destructive) { confirm = true }.alert(
             "¿Eliminar la canción de la biblioteca y de todos los repertorios?",
             isPresented: $confirm
@@ -154,7 +156,7 @@ struct SongEditor: View {
           h.perform(Command(type: "save", song: song, id: song.id, name: song.name))
           dismiss()
         }.keyboardShortcut(.defaultAction).disabled(
-          !song.valid || song.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+          h.state.protectedLibrary || !song.valid || song.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             || song.name.utf8.count > 160)
       }
     }.padding(24).frame(width: 410)

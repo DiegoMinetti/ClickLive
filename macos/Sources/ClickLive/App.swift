@@ -1,5 +1,6 @@
 import CoreImage.CIFilterBuiltins
 import SwiftUI
+import SystemConfiguration
 
 final class Delegate: NSObject, NSApplicationDelegate {
   let host = LiveHost()
@@ -138,13 +139,14 @@ struct Panel: View {
             LibraryPanel(h: h)
             Divider()
             HStack(spacing: 16) {
-              if !h.address.isEmpty { QR(url: h.address) }
+              if !h.address.isEmpty { QR(url: h.namedAddress.isEmpty ? h.address : h.namedAddress) }
               VStack(alignment: .leading, spacing: 7) {
                 Text(
-                  h.address.isEmpty
+                  h.state.protectedLibrary ? "En vivo · \(h.clients) conectados" : h.address.isEmpty
                     ? "Servidor inactivo" : "Control remoto · \(h.clients) conectados"
                 ).font(.headline)
-                Text(h.address).textSelection(.enabled)
+                if !h.namedAddress.isEmpty { Text(h.namedAddress).textSelection(.enabled) }
+                Text(h.networkError.isEmpty ? h.address : h.networkError).textSelection(.enabled)
                 Button("Configuración") { advanced = true }.sheet(isPresented: $advanced) {
                   Preferences(h: h, settings: h.config)
                 }
@@ -212,28 +214,148 @@ struct QR: View {
 struct Preferences: View {
   @ObservedObject var h: LiveHost
   @State var settings: Settings
+  @State private var inviteOpen = false
+  @State private var proposalsOpen = false
+  @State private var historyOpen = false
+  @State private var networks = networkChoices()
+  @State private var interfaceNames: [String: String] = {
+    var names = [String: String]()
+    for item in SCNetworkInterfaceCopyAll() as? [SCNetworkInterface] ?? [] {
+      if let name = SCNetworkInterfaceGetBSDName(item) as String? {
+        names[name] = SCNetworkInterfaceGetLocalizedDisplayName(item) as String?
+      }
+    }
+    return names
+  }()
   @Environment(\.dismiss) var dismiss
   var body: some View {
     Form {
+      Button(h.state.protectedLibrary ? "Salir del modo En vivo" : "Activar modo En vivo") {
+        let enable = !h.state.protectedLibrary
+        let prompt = NSAlert()
+        prompt.messageText = enable ? "¿Activar el modo En vivo?" : "¿Volver a permitir cambios?"
+        prompt.informativeText = enable
+          ? "Se guardará una copia y se bloquearán las ediciones. " +
+            (h.config.managed == true && h.state.readOnly != true
+              ? "Administradores y directores podrán controlar el click."
+              : "Solo esta computadora podrá controlar el click.")
+          : "Se habilitará la edición según los permisos de cada dispositivo."
+        let exclusive = NSButton(checkboxWithTitle: "Control solo desde esta computadora", target: nil, action: nil)
+        if enable && h.config.managed == true && h.state.readOnly != true { prompt.accessoryView = exclusive }
+        prompt.addButton(withTitle: enable ? "Activar" : "Salir del modo En vivo")
+        prompt.addButton(withTitle: "Cancelar")
+        if prompt.runModal() == .alertFirstButtonReturn, h.state.protectedLibrary != enable {
+          if h.setLive(enable, hostOnly: exclusive.state == .on) { dismiss() }
+          else {
+            let failure = NSAlert()
+            failure.messageText = h.message
+            failure.runModal()
+          }
+        }
+      }
+      if h.config.managed == true {
+        Button("Compartir repertorio") { inviteOpen = true }
+          .disabled(h.state.protectedLibrary || h.state.readOnly == true)
+          .sheet(isPresented: $inviteOpen) { InviteView(host: h) }
+        Button("Propuestas (\(h.proposals.count))") { proposalsOpen = true }
+          .sheet(isPresented: $proposalsOpen) { ProposalView(host: h) }
+      }
+      Button("Historial y papelera") { historyOpen = true }
+        .sheet(isPresented: $historyOpen) { HistoryView(host: h) }
       Text("HTTP transmite el PIN sin cifrar. Usá HTTPS en redes compartidas.")
       SecureField("PIN · vacío para desactivar", text: $settings.pin)
+      Toggle("Controles remotos en solo lectura", isOn: Binding(
+        get: { settings.state.readOnly == true }, set: { settings.state.readOnly = $0 }))
+      Toggle("Permisos por dispositivo · HTTPS", isOn: Binding(
+        get: { settings.managed == true }, set: { settings.managed = $0 }))
+      if settings.managed == true {
+        Text("Verificá el código en el celular. Los permisos se aplican al elegirlos.")
+        if settings.mode == "http" { Text("Elegí HTTPS y reiniciá ClickLive.") }
+        if h.config.managed == true {
+          ScrollView {
+            VStack {
+              ForEach(h.remotes) { remote in
+                Picker((remote.online ? "● " : "○ ") + String(remote.id.prefix(10)), selection: Binding(
+                  get: { remote.role }, set: { _ = h.assign(remote.id, $0) })) {
+                  ForEach(RemoteDevice.roles.indices, id: \.self) { i in
+                    Text(RemoteDevice.titles[i]).tag(RemoteDevice.roles[i])
+                  }
+                }
+                if remote.role == "director" {
+                  HStack {
+                    Toggle("Editar", isOn: Binding(get: { remote.edit }, set: {
+                      _ = h.assign(remote.id, remote.role, edit: $0, order: remote.order, canLive: remote.canLive)
+                    }))
+                    Toggle("Ordenar", isOn: Binding(get: { remote.order }, set: {
+                      _ = h.assign(remote.id, remote.role, edit: remote.edit, order: $0, canLive: remote.canLive)
+                    }))
+                    Toggle("En vivo", isOn: Binding(get: { remote.canLive }, set: {
+                      _ = h.assign(remote.id, remote.role, edit: remote.edit, order: remote.order, canLive: $0)
+                    }))
+                  }
+                }
+              }
+              if h.remotes.isEmpty { Text("Esperando dispositivos…") }
+            }
+          }.frame(height: 105)
+        }
+      }
       Button("Revocar sesiones") { h.revoke() }
-      Text("Los cambios de puerto y TLS requieren reiniciar.")
+      Text("Reiniciá ClickLive para aplicar cambios de red, puerto o TLS.")
+      Picker("Red del control remoto", selection: $settings.network) {
+        Text("Automática").tag(nil as String?)
+        ForEach(networks) { item in
+          Text((interfaceNames[item.name].map { $0 + " · " } ?? "") + item.id).tag(Optional(item.id))
+        }
+        if let saved = settings.network, !networks.contains(where: { $0.id == saved }) {
+          Text("No disponible · " + saved).tag(Optional(saved))
+        }
+      }
+      Picker("Conexión", selection: Binding(get: { settings.mode }, set: { settings.remoteMode = $0 })) {
+        Text("HTTPS automático").tag("auto")
+        Text("HTTP sin cifrar").tag("http")
+        Text("HTTPS con PEM").tag("pem")
+      }
       TextField("Puerto", value: $settings.port, format: .number.grouping(.never))
-      TextField("Certificado PEM", text: $settings.cert)
-      TextField("Clave PEM", text: $settings.key)
+      if settings.mode == "pem" {
+        TextField("Certificado PEM", text: $settings.cert)
+        TextField("Clave PEM", text: $settings.key)
+      } else {
+        TextField("Nombre local", text: Binding(get: { settings.hostname },
+          set: { settings.localName = $0.lowercased() }))
+        if !Settings.validHost(settings.hostname) { Text("Usá un nombre como clicklive.local.") }
+      }
+      if settings.mode == "auto" {
+        Text("Instalá la raíz de esta computadora en cada celular de confianza. Disponible al iniciar HTTPS automático.")
+          .font(.caption)
+        Button("Exportar certificado raíz…") {
+          guard let data = h.publicRoot else { return }
+          let panel = NSSavePanel()
+          panel.nameFieldStringValue = "ClickLive-CA.cer"
+          if panel.runModal() == .OK, let url = panel.url {
+            do { try data.write(to: url, options: .atomic) }
+            catch { NSAlert(error: error).runModal() }
+          }
+        }.disabled(h.publicRoot == nil)
+      }
       HStack {
         Button("Cancelar") { dismiss() }
         Button("Guardar") {
+          if settings.mode == "pem" { settings.localName = h.config.localName }
+          let readOnly = settings.state.readOnly
           settings.state = h.state
+          settings.state.readOnly = readOnly
           settings.device = h.config.device
           settings.channel = h.config.channel
+          settings.history = h.config.history
+          settings.roles = h.config.roles
           h.config = settings
           h.revoke()
           h.persist()
           dismiss()
         }.disabled(
-          !(1...65535).contains(settings.port) || settings.cert.isEmpty != settings.key.isEmpty)
+          (settings.managed == true && settings.mode == "http") || !(1...65535).contains(settings.port) || (settings.mode != "pem" && !Settings.validHost(settings.hostname))
+            || (settings.mode == "pem" && (settings.cert.isEmpty || settings.key.isEmpty)))
       }
     }.padding().frame(width: 450)
   }

@@ -84,20 +84,26 @@ partial class MainWindow : Window
             var p = new Microsoft.Win32.OpenFileDialog { Filter = "ClickLive|*.json" };
             if (p.ShowDialog(w) == true) Restore(p.FileName);
         });
-        import.IsEnabled = !S.playing;
+        import.IsEnabled = !S.playing && !S.live;
         Button Copy(string label, string suffix)
         {
             var path = Settings.FileName + suffix;
-            var b = Btn(label, () => Restore(path)); b.IsEnabled = !S.playing && File.Exists(path); return b;
+            var b = Btn(label, () => Restore(path)); b.IsEnabled = !S.live && !S.playing && File.Exists(path); return b;
         }
-        w.Content = Column(export, import, Copy("Restaurar última copia", ".songs.json"), Copy("Restaurar lista previa a importar", ".before-import.json"), new TextBlock { Text = "Detené el click para restaurar canciones.", TextWrapping = TextWrapping.Wrap });
+        w.Content = Column(export, import, Copy("Restaurar última copia", ".songs.json"), Copy("Restaurar copia previa al vivo", ".before-live.json"), Copy("Restaurar lista previa a importar", ".before-import.json"), new TextBlock { Text = "Detené el click para restaurar canciones.", TextWrapping = TextWrapping.Wrap });
         w.ShowDialog();
     }
     public MainWindow(Settings? fixture = null)
     {
         cfg = fixture ?? Settings.Load();
-        server = new(cfg, Dispatcher, Apply);
+        server = new(cfg, Dispatcher, (c, author) => Apply(c, author));
         InitializeComponent();
+        server.LiveChanged += () =>
+        {
+            RefreshNavigation();
+            Filter();
+            LibraryChanged?.Invoke();
+        };
         Width = Math.Min(Width, SystemParameters.WorkArea.Width);
         Height = Math.Min(Height, SystemParameters.WorkArea.Height);
         bpm.LostFocus += (_, _) => { if (int.TryParse(bpm.Text, out var n)) Apply(new("bpm", n)); bpm.Text = S.current.bpm.ToString(); };
@@ -137,7 +143,7 @@ partial class MainWindow : Window
             int n = pos % 16, count = pos > 0 ? pos / 16 : S.current.Beats();
             if (n != S.beat || (pos > 0 && count != S.activeBeats)) { S.beat = n; S.activeBeats = count; server.Publish(new { v = 1, type = "beat", beat = n, activeBeats = count }); }
             DrawBeats(n, count);
-            clients.Text = $"Control remoto · {server.Count} conectados";
+            clients.Text = (S.live ? "En vivo" : "Control remoto") + $" · {server.Count} conectados";
             if (++ticks % 15 == 0)
             {
                 if (audio is { } engine)
@@ -177,7 +183,24 @@ partial class MainWindow : Window
             return;
         }
         if (endpoint.Port != cfg.port) status.Text += $"\nPuerto alternativo · {cfg.port} no disponible";
-        try { DisplayQr(address); }
+        var qrAddress = address;
+        try
+        {
+            DisplayQr(address);
+            var host = cfg.localName;
+            if (cfg.Mode() != "pem" && await LocalName.Register(host, endpoint, server.InterfaceIndex))
+            {
+                qrAddress = new UriBuilder(endpoint) { Host = host }.Uri.GetLeftPart(UriPartial.Authority);
+                status.Text = qrAddress + "\n" + status.Text;
+                status.ToolTip = status.Text;
+                DisplayQr(qrAddress);
+            }
+        }
+        catch (Exception) when (qr.Source != null)
+        {
+            status.Text = address;
+            status.ToolTip = "No se pudo anunciar el nombre local. Usá la IP.";
+        }
         catch (Exception ex) { status.Text = address + "\nNo se pudo crear el QR."; status.ToolTip = ex.Message; }
     }
     void DisplayQr(string address)
@@ -316,25 +339,17 @@ partial class MainWindow : Window
         })));
         w.ShowDialog();
     }
-    bool Apply(Cmd c)
+    bool Apply(Cmd c, string author = "Computadora")
     {
         var prior = S.current;
+        if (c.EditsLibrary && S.live) { error.Text = "Biblioteca protegida en vivo."; return false; }
         if (c.EditsLibrary)
         {
-            var original = S;
-            var copy = original.CloneForEdit();
-            if (!copy.Apply(c)) return false;
-            try
+            if (!cfg.EditLibrary(c, author))
             {
-                if (original.songs.Count > 0 || original.sets.Count > 0)
-                {
-                    var backup = original.Archive();
-                    backup.Write(Settings.FileName + ".songs.json");
-                    if (c.type == "import") backup.Write(Settings.FileName + ".before-import.json");
-                }
-                cfg.state = copy; cfg.Save();
+                error.Text = c.type == "undo" ? "Revisá la reproducción y los cambios posteriores." : "No se pudo guardar la lista";
+                return false;
             }
-            catch { cfg.state = original; error.Text = "No se pudo guardar la lista"; return false; }
         }
         else if (!S.Apply(c)) return false;
         audio?.clock.Set(S);
@@ -351,7 +366,7 @@ partial class MainWindow : Window
         if (c.EditsLibrary || c.type == "chooseSet" || events.Items.Count == 0)
         {
             events.ItemsSource = new[] { new Setlist("", "Todas las canciones", []) }.Concat(S.sets).ToList();
-            events.SelectedValue = S.active ?? ""; editEvent.IsEnabled = S.active != null;
+            events.SelectedValue = S.active ?? ""; editEvent.IsEnabled = !S.live && S.active != null;
             search.Text = "";
         }
         if (c.EditsLibrary || c.type == "chooseSet" || prior.id != s.id || songs.Children.Count == 0) Filter();
@@ -360,6 +375,7 @@ partial class MainWindow : Window
             int index = S.Queue().Where(x => x.name.Contains(search.Text, StringComparison.CurrentCultureIgnoreCase)).ToList().FindIndex(x => x.id == s.id);
             if (index >= 0 && index < songs.Children.Count) ((FrameworkElement)songs.Children[index]).BringIntoView();
         }
+        if (c.EditsLibrary || c.type is "stop" or "start" or "select") LibraryChanged?.Invoke();
         updating = false; return true;
     }
     void Tap()
@@ -374,16 +390,137 @@ partial class MainWindow : Window
     void Preferences()
     {
         var w = new Window { Title = "Configuración", Owner = this, SizeToContent = SizeToContent.WidthAndHeight };
+        var network = new ComboBox { SelectedValuePath = "Tag" };
+        network.Items.Add(new ComboBoxItem { Content = "Automática", Tag = "" });
+        foreach (var choice in Server.Networks())
+            network.Items.Add(new ComboBoxItem { Content = choice.Label, Tag = choice.Id });
+        network.SelectedValue = cfg.network ?? "";
+        if (network.SelectedIndex < 0)
+            network.SelectedIndex = network.Items.Add(new ComboBoxItem { Content = "No disponible · " + cfg.network?.Split('|').Last(), Tag = cfg.network });
+        var readOnly = new CheckBox { Content = "Controles remotos en solo lectura", IsChecked = cfg.state.readOnly };
+        var managed = new CheckBox { Content = "Permisos por dispositivo · HTTPS", IsChecked = cfg.managed };
+        var remotes = Column();
+        void ShowDevices()
+        {
+            remotes.Children.Clear();
+            if (managed.IsChecked != true) return;
+            remotes.Children.Add(new TextBlock { Text = cfg.managed ? "Verificá el código en el celular. Los permisos se aplican al elegirlos." : "Guardá para recibir solicitudes.", TextWrapping = TextWrapping.Wrap });
+            if (!cfg.managed) return;
+            foreach (var remote in server.Remotes())
+            {
+                var role = new ComboBox { ItemsSource = RemoteDevice.Titles, SelectedIndex = Array.IndexOf(RemoteDevice.Roles, remote.role) };
+                role.SelectionChanged += (_, _) =>
+                {
+                    if (role.SelectedIndex >= 0 && !server.Assign(remote.id, RemoteDevice.Roles[role.SelectedIndex]))
+                    { ShowDevices(); MessageBox.Show(w, "No se pudo guardar el permiso."); }
+                };
+                remotes.Children.Add(Row(new TextBlock { Text = (remote.online ? "● " : "○ ") + remote.id[..10] }, role));
+                if (remote.role == "director")
+                {
+                    var edit = new CheckBox { Content = "Editar", IsChecked = remote.edit, Margin = new Thickness(5) };
+                    var order = new CheckBox { Content = "Ordenar", IsChecked = remote.order, Margin = new Thickness(5) };
+                    var canLive = new CheckBox { Content = "En vivo", IsChecked = remote.canLive, Margin = new Thickness(5) };
+                    void UpdateGrant(object sender, RoutedEventArgs args)
+                    {
+                        if (!server.Assign(remote.id, remote.role, edit.IsChecked == true, order.IsChecked == true, canLive.IsChecked == true))
+                        { ShowDevices(); MessageBox.Show(w, "No se pudo guardar el permiso."); }
+                    }
+                    edit.Click += UpdateGrant;
+                    order.Click += UpdateGrant;
+                    canLive.Click += UpdateGrant;
+                    remotes.Children.Add(Row(edit, order, canLive));
+                }
+            }
+            if (server.Remotes().Length == 0) remotes.Children.Add(new TextBlock { Text = "Esperando dispositivos…" });
+        }
+        managed.Click += (_, _) => ShowDevices();
+        var inviteButton = Btn("Compartir repertorio", () => ShowInvite(w));
+        inviteButton.Visibility = ShowIf(cfg.managed && !S.readOnly);
+        var proposalsButton = Btn("Propuestas", () => ShowProposals(w));
+        void CountProposals() {
+            proposalsButton.Visibility = cfg.managed ? Visibility.Visible : Visibility.Collapsed;
+            proposalsButton.Content = $"Propuestas ({server.Proposals.Count})";
+        }
+        CountProposals();
+        server.InboxChanged += CountProposals;
+        w.Closed += (_, _) => server.InboxChanged -= CountProposals;
+        server.DevicesChanged += ShowDevices;
+        w.Closed += (_, _) => server.DevicesChanged -= ShowDevices;
+        ShowDevices();
         var pin = new PasswordBox { Password = cfg.pin };
         var port = new TextBox { Text = cfg.port.ToString() };
         var cert = new TextBox { Text = cfg.cert }; var key = new TextBox { Text = cfg.key };
-        w.Content = Column(new TextBlock { Text = "HTTP no cifra el PIN. Usá HTTPS en redes compartidas. PIN vacío desactiva el acceso protegido.", TextWrapping = TextWrapping.Wrap }, pin, Btn("Revocar sesiones", server.Revoke),
-        new TextBlock { Text = "Puerto preferido y archivos PEM (reiniciar)", TextWrapping = TextWrapping.Wrap }, port, new TextBlock { Text = "Certificado" }, cert, new TextBlock { Text = "Clave" }, key,
-        Btn("Guardar", () =>
+        var mode = new ComboBox { ItemsSource = new[] { "HTTPS automático", "HTTP sin cifrar", "HTTPS con PEM" },
+            SelectedIndex = cfg.Mode() switch { "auto" => 0, "http" => 1, _ => 2 } };
+        var host = new TextBox { Text = cfg.localName };
+        var export = Btn("Exportar certificado raíz…", () =>
         {
-            if (!int.TryParse(port.Text, out int p) || p is < 1 or > 65535 || (cert.Text == "") != (key.Text == "")) return;
-            cfg.pin = pin.Password; cfg.port = p; cfg.cert = cert.Text; cfg.key = key.Text; server.Revoke(); Save(); w.Close();
-        }));
+            var dialog = new Microsoft.Win32.SaveFileDialog { FileName = "ClickLive-CA.cer", Filter = "Certificado público|*.cer" };
+            if (server.PublicRoot is not { } data || dialog.ShowDialog(w) != true) return;
+            try { File.WriteAllBytes(dialog.FileName, data); }
+            catch (Exception ex) { MessageBox.Show(w, ex.Message, "ClickLive"); }
+        });
+        export.IsEnabled = server.PublicRoot != null;
+        var help = new TextBlock { Text = "Instalá la raíz de esta computadora en cada celular de confianza. Disponible al iniciar HTTPS automático.", TextWrapping = TextWrapping.Wrap };
+        var pem = new StackPanel();
+        foreach (var item in new UIElement[] { new TextBlock { Text = "Certificado PEM" }, cert, new TextBlock { Text = "Clave PEM" }, key })
+            pem.Children.Add(item);
+        var label = new TextBlock { Text = "Nombre local" };
+        void RefreshMode()
+        {
+            pem.Visibility = mode.SelectedIndex == 2 ? Visibility.Visible : Visibility.Collapsed;
+            label.Visibility = host.Visibility = mode.SelectedIndex != 2 ? Visibility.Visible : Visibility.Collapsed;
+            help.Visibility = export.Visibility = mode.SelectedIndex == 0 ? Visibility.Visible : Visibility.Collapsed;
+        }
+        mode.SelectionChanged += (_, _) => RefreshMode();
+        RefreshMode();
+        var exclusive = new CheckBox { Content = "Control solo desde esta computadora" };
+        var live = Btn("", () =>
+        {
+            bool enable = !S.live;
+            var prompt = enable ? "Se guardará una copia y se bloquearán las ediciones. " +
+                (exclusive.IsChecked == true || !cfg.managed || S.readOnly ? "Solo esta computadora podrá controlar el click." :
+                "Administradores y directores podrán controlar el click.") : "¿Volver a permitir cambios según los permisos de cada dispositivo?";
+            if (MessageBox.Show(w, prompt, "Modo En vivo", MessageBoxButton.OKCancel) != MessageBoxResult.OK || enable == S.live) return;
+            if (server.SetLive(enable, exclusive.IsChecked == true)) w.Close();
+            else MessageBox.Show(w, "No se pudo guardar la copia previa. En vivo sigue desactivado.");
+        });
+        void RefreshLive()
+        {
+            live.Content = S.live ? "Salir del modo En vivo" : "Activar modo En vivo";
+            exclusive.Visibility = ShowIf(!S.live && cfg.managed && !S.readOnly);
+        }
+        RefreshLive();
+        server.LiveChanged += RefreshLive;
+        w.Closed += (_, _) => server.LiveChanged -= RefreshLive;
+        w.MaxHeight = SystemParameters.WorkArea.Height;
+        w.Content = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = Column(
+            live, exclusive,
+            new TextBlock { Text = "HTTP no cifra el PIN. Un PIN vacío desactiva la protección.", TextWrapping = TextWrapping.Wrap },
+            inviteButton, proposalsButton, Btn("Historial y papelera", () => ShowHistory(w)),
+            pin, readOnly, managed, remotes, Btn("Revocar sesiones", server.Revoke),
+            new TextBlock { Text = "Reiniciá ClickLive para aplicar cambios de red, puerto o TLS.", TextWrapping = TextWrapping.Wrap },
+            new TextBlock { Text = "Red del control remoto" }, network,
+            new TextBlock { Text = "Conexión" }, mode, new TextBlock { Text = "Puerto preferido" }, port,
+            label, host, help, export, pem,
+            Btn("Guardar", () =>
+            {
+                var name = host.Text.Trim().ToLowerInvariant();
+                if (!int.TryParse(port.Text, out int p) || p is < 1 or > 65535)
+                { MessageBox.Show(w, "Elegí un puerto entre 1 y 65535."); return; }
+                if (mode.SelectedIndex == 2 && (cert.Text == "" || key.Text == ""))
+                { MessageBox.Show(w, "Indicá el certificado y la clave PEM."); return; }
+                if (mode.SelectedIndex != 2 && !Settings.ValidHost(name))
+                { MessageBox.Show(w, "Usá un nombre como clicklive.local."); return; }
+                if (managed.IsChecked == true && mode.SelectedIndex == 1)
+                { MessageBox.Show(w, "Elegí HTTPS y reiniciá ClickLive."); return; }
+                cfg.managed = managed.IsChecked == true;
+                if (mode.SelectedIndex != 2) cfg.localName = name;
+                cfg.remoteMode = mode.SelectedIndex switch { 0 => "auto", 1 => "http", _ => "pem" };
+                cfg.network = network.SelectedValue as string;
+                cfg.state.readOnly = readOnly.IsChecked == true;
+                cfg.pin = pin.Password; cfg.port = p; cfg.cert = cert.Text; cfg.key = key.Text; server.Revoke(); Save(); w.Close();
+            })) };
         w.ShowDialog();
     }
 }
